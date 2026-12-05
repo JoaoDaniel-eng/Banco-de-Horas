@@ -14,7 +14,7 @@ api.use(requireAuth);
 const analystId = z.object({ id: uuid });
 const checkDate = (value) => { if (!dateText.safeParse(value).success) return false; const [year, month, day] = value.split('-').map(Number); if (year < 1900 || year > 9999) return false; const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; };
 const initials = (name) => name.trim().split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
-const templateShape = (row) => ({ id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks });
+const templateShape = (row) => ({ id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks, active: row.active });
 
 api.get('/me', (_req, res) => res.json({ username: process.env.ADMIN_USERNAME }));
 
@@ -111,13 +111,13 @@ api.put('/schedule', async (req, res) => {
 api.get('/attendance', async (req, res) => {
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.date);
   if (!date.success || !checkDate(date.data)) return res.status(400).json({ error: 'validation_error', message: 'Informe uma data válida.' });
-  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,s.shift_snapshot,s.is_day_off,at.id AS attendance_id,at.entry_time,at.exit_time,at.breaks,at.status,at.minutes_worked,at.daily_balance_minutes
+  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,COALESCE(s.shift_template_id,(at.shift_snapshot->>'id')::int) AS shift_template_id,COALESCE(s.shift_snapshot,at.shift_snapshot) AS shift_snapshot,s.is_day_off,at.id AS attendance_id,at.entry_time,at.exit_time,at.breaks,at.status,at.minutes_worked,at.daily_balance_minutes
     FROM analysts a LEFT JOIN work_schedules s ON s.analyst_id=a.id AND s.work_date=$1::date LEFT JOIN attendance at ON at.analyst_id=a.id AND at.work_date=$1::date
     WHERE a.archived_at IS NULL ORDER BY a.created_at`, [date.data]);
   res.json(rows);
 });
 
-const attendanceBody = z.object({ entryTime: timeText, exitTime: timeText, breaks: z.array(z.object({ key: z.string().min(1).max(24), startTime: timeText.optional(), endTime: timeText.optional(), skipped: z.boolean().optional() })).max(4) });
+const attendanceBody = z.object({ shiftTemplateId: z.number().int().positive().optional(), entryTime: timeText, exitTime: timeText, breaks: z.array(z.object({ key: z.string().min(1).max(24), startTime: timeText.optional(), endTime: timeText.optional(), skipped: z.boolean().optional() })).max(4) });
 
 api.put('/attendance/:analystId/:date', async (req, res) => {
   const path = z.object({ analystId: uuid, date: dateText }).safeParse(req.params);
@@ -132,10 +132,25 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     if (duplicate.rows.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
     const existing = await client.query('SELECT * FROM attendance WHERE analyst_id=$1 AND work_date=$2::date FOR UPDATE', [path.data.analystId, path.data.date]);
     let snapshot = existing.rows[0]?.shift_snapshot;
-    if (!snapshot) {
-      const assigned = await client.query('SELECT shift_snapshot,is_day_off FROM work_schedules WHERE analyst_id=$1 AND work_date=$2::date', [path.data.analystId, path.data.date]);
-      if (!assigned.rows.length || assigned.rows[0].is_day_off) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'schedule_required', message: 'Atribua uma escala de trabalho para esta pessoa e data antes de registrar o ponto.' }); }
+    let selectedTemplateId = null;
+    if (body.data.shiftTemplateId !== undefined) {
+      const selected = await client.query('SELECT id,slug,name,start_time,end_time,breaks FROM shift_templates WHERE id=$1 AND active=true', [body.data.shiftTemplateId]);
+      if (!selected.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Escala não encontrada ou inativa.' }); }
+      const row = selected.rows[0];
+      snapshot = { id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks };
+      selectedTemplateId = row.id;
+      await client.query(`INSERT INTO work_schedules(analyst_id,work_date,shift_template_id,shift_snapshot,is_day_off)
+        VALUES($1,$2::date,$3,$4::jsonb,false) ON CONFLICT(analyst_id,work_date) DO UPDATE
+        SET shift_template_id=EXCLUDED.shift_template_id,shift_snapshot=EXCLUDED.shift_snapshot,is_day_off=false`,
+      [path.data.analystId, path.data.date, selectedTemplateId, JSON.stringify(snapshot)]);
+    } else if (!snapshot) {
+      const assigned = await client.query('SELECT shift_template_id,shift_snapshot,is_day_off FROM work_schedules WHERE analyst_id=$1 AND work_date=$2::date', [path.data.analystId, path.data.date]);
+      if (!assigned.rows.length || assigned.rows[0].is_day_off) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'schedule_required', message: 'Selecione uma escala para esta pessoa e data.' }); }
       snapshot = assigned.rows[0].shift_snapshot;
+      selectedTemplateId = assigned.rows[0].shift_template_id;
+    } else {
+      const assigned = await client.query('SELECT shift_template_id FROM work_schedules WHERE analyst_id=$1 AND work_date=$2::date', [path.data.analystId, path.data.date]);
+      selectedTemplateId = assigned.rows[0]?.shift_template_id ?? snapshot.id ?? null;
     }
     const rulesQuery = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
     const rules = rulesQuery.rows[0]?.value || {};
@@ -158,7 +173,7 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     }
     const balance = await currentBalance(client, path.data.analystId);
     await client.query('COMMIT');
-    res.json({ ...saved.rows[0], calculation: calculated, balanceMinutes: balance });
+    res.json({ ...saved.rows[0], shift_template_id: selectedTemplateId, calculation: calculated, balanceMinutes: balance });
   } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 });
 
