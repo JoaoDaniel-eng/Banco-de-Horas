@@ -26,7 +26,9 @@
 ## Controle de ponto e cálculos — pendente
 - [ ] Criar uma tela de controle de ponto com tabela única dos quatro analistas, edição direta e seleção de data; permitir registro, correção, consulta de registros anteriores, visualização de pendências e salvamento posterior da saída real.
 - [x] Colunas: analista, escala, entrada, saída/retorno do almoço, saída definitiva, total trabalhado e saldo diário.
-- [x] Horários em HH:MM; almoço predefinido nas escalas 1 e 2 e desabilitado na escala 3; cálculo automático ao salvar.
+- [x] Horários em HH:MM; almoço predefinido nas escalas 1 e 2 e desabilitado na escala 3; autosave após breve pausa e cálculo no backend.
+- [x] Ao limpar uma marcação calculada, salvar o estado pendente, compensar a contribuição anterior no banco e manter campos apagados vazios ao reabrir.
+- [x] Mostrar o estado do autosave e permitir nova tentativa em caso de falha de rede.
 - [ ] Centralizar os cálculos no backend; usar minutos inteiros e fuso America/Sao_Paulo.
 - [x] Registrar somente o almoço nas escalas 1 e 2; a diferença entre 90 minutos previstos e duração realizada integra o cálculo do saldo. Pausas de café removidas das escalas e da tela.
 - [ ] Descontar minutos de atraso após entrada prevista; gerar crédito pelo tempo efetivamente trabalhado após 18h00/19h30/20h00 conforme escala.

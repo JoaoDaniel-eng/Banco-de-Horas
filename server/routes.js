@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pool } from './db/pool.js';
 import { calculateAttendance, formatDaysAndHours } from './services/calculation.js';
 import { appendMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
+import { attendanceLedgerChanges } from './services/attendance-ledger.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -161,15 +162,11 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
       RETURNING id,analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision,updated_at`,
     [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(body.data.breaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes]);
     const attendanceId = saved.rows[0].id;
-    const prior = await client.query('SELECT id,amount_minutes FROM bank_transactions WHERE source_attendance_id=$1 ORDER BY created_at,id', [attendanceId]);
+    const prior = await client.query('SELECT COALESCE(SUM(amount_minutes),0)::int AS contribution_minutes FROM bank_transactions WHERE source_attendance_id=$1', [attendanceId]);
+    const changes = attendanceLedgerChanges(Number(prior.rows[0].contribution_minutes), calculated, path.data.date);
     let index = 0;
-    for (const movement of prior.rows) {
-      await appendMovement(client, { analystId: path.data.analystId, date: path.data.date, type: 'reversal', minutes: -movement.amount_minutes, reason: `Compensação da marcação anterior (${path.data.date})`, attendanceId, idempotencyKey: `${idempotency.data}:${index++}`, reversalOf: movement.id });
-    }
-    if (calculated.complete) {
-      for (const item of calculated.components) {
-        await appendMovement(client, { analystId: path.data.analystId, date: path.data.date, type: item.type, minutes: item.minutes, reason: `${item.label} — registro ${path.data.date}`, attendanceId, idempotencyKey: `${idempotency.data}:${index++}` });
-      }
+    for (const movement of changes) {
+      await appendMovement(client, { analystId: path.data.analystId, date: path.data.date, type: movement.type, minutes: movement.minutes, reason: movement.reason, attendanceId, idempotencyKey: `${idempotency.data}:${index++}` });
     }
     const balance = await currentBalance(client, path.data.analystId);
     await client.query('COMMIT');

@@ -21,3 +21,4 @@ body::after{content:"";display:none;position:fixed;inset:-120px 0 0;z-index:20;p
 :root[data-theme="christmas"][data-snow="on"] body::after{display:block}
 @keyframes tc-snowfall{to{background-position:0 180px}}
 :root[data-animations="off"] *, :root[data-animations="off"] *::before, :root[data-animations="off"] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+.autosave-status{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:128px;color:var(--muted);font-size:10px;line-height:1.35}.autosave-status.error{color:var(--danger)}.autosave-retry{border:0;padding:0;background:transparent;color:var(--accent);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}.autosave-retry:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

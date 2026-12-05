@@ -16,6 +16,9 @@ Uma jornada prevista tem duração líquida = intervalo entre entrada/saída pre
 
 As escalas 1 e 2 têm almoço de 90 minutos predefinido e editável na tela de ponto: Escala 1 (08:30–18:00), almoço 12:30–14:00; Escala 2 (10:00–19:30), almoço 14:00–15:30. Escala 3 (12:00–20:00) não tem almoço. Pausas de café não são registradas nem entram no cálculo. Marcações incompletas permanecem pendentes e não alteram o saldo. As três escalas resultam em 8h líquidas nos horários de referência. Isso não altera artificialmente meta semanal, valor do dia ou distribuição semanal. Meta semanal (42h), valor do dia (7h30), distribuição semanal e composição das regras serão parâmetros editáveis. Os exemplos/testes de cálculo serão apresentados na interface de configurações para ajuste antes do uso operacional. Fuso do produto: America/Sao_Paulo.
 
+## Salvamento automático do ponto
+Alterações manuais em entrada, almoço e saída são salvas automaticamente após uma pausa curta e também são enviadas ao sair da tela. A escolha de uma escala, sozinha, salva apenas a escala do dia e não transforma horários previstos em marcações reais. Ao apagar uma marcação já calculada, a gravação pendente cria compensações append-only para retirar o efeito anterior do saldo; nenhum lançamento histórico é apagado. Erros de rede mantêm o rascunho visível e oferecem nova tentativa.
+
 ## Estrutura do projeto
 - `client/`: aplicação React, navegação, páginas, formulários, tema e componentes de tabela/gráficos.
 - `server/`: Express, rotas REST, middleware de sessão/autorização/validação, serviços de domínio, cálculos e relatórios.
@@ -37,7 +40,7 @@ As escalas 1 e 2 têm almoço de 90 minutos predefinido e editável na tela de p
 - **Cores:** grafite `#20272B` ancora navegação; papel frio `#F4F6F5` dá contraste confortável; branco `#FFFFFF` separa superfícies; petróleo `#146C70` marca ações e estado ativo; âmbar `#A65B13` sinaliza atenção; vermelho `#B23A48` indica débito/erro. Modo escuro inverterá superfícies mantendo o mesmo destaque e contraste.
 - **Layout:** shell com navegação lateral recolhível e cabeçalho contextual; dashboard com faixa curta de indicadores e área de equipe; tela de ponto prioriza tabela larga em desktop e cartões editáveis em telas estreitas.
 - **Elementos assinatura:** totais em horas com unidade explícita; faixa fina que separa previsto de efetivo; pequenos marcadores de estado que não dependem só de cor.
-- **Interação:** salvar explícito e feedback imediato; foco visível; confirmação apenas para exclusão/desconto; datas e pendências sempre evidentes; respeitar `prefers-reduced-motion`.
+- **Interação:** salvamento automático com estado visível (aguardando, salvando, salvo ou erro); foco visível; confirmação apenas para exclusão/desconto; datas e pendências sempre evidentes; respeitar `prefers-reduced-motion`.
 - **Animação:** transições funcionais de 140–200 ms, sem movimento ambiente contínuo por padrão; decoração comemorativa sempre opcional e de baixa intensidade.
 - **Tipografia:** Inter, conforme solicitação; escala consistente, algarismos tabulares para horários e saldos, texto sem caixa alta forçada.
 - **Essência:** painel diário de ponto e banco de horas para o gerente, com rastreabilidade por minuto; preciso, sóbrio e prático.

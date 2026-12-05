@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attendanceBreakPayload } from '../client/attendance-payload.js';
+import { attendanceBreakPayload, attendanceDraftFromRecord } from '../client/attendance-payload.js';
 
 test('omite horários vazios das pausas para passar a validação HH:mm do servidor', () => {
   const result = attendanceBreakPayload(
@@ -33,5 +33,39 @@ test('preserva valores salvos ou rascunhos editados em vez do almoço padrão', 
   });
   assert.deepEqual(attendanceBreakDrafts([{ key: 'lunch' }], [], { lunch: { startTime: '', endTime: '' } }, '10:00'), {
     lunch: { startTime: '', endTime: '', skipped: false },
+  });
+});
+
+test('marcações apagadas continuam vazias após reabrir um registro pendente', () => {
+  const row = {
+    attendance_id: 'attendance-1',
+    shift_template_id: 1,
+    entry_time: null,
+    exit_time: null,
+    breaks: [{ key: 'lunch' }],
+    shift_snapshot: { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] },
+  };
+  assert.deepEqual(attendanceDraftFromRecord(row), {
+    shiftTemplateId: '1',
+    entryTime: '',
+    exitTime: '',
+    breaks: { lunch: { startTime: '', endTime: '', skipped: false } },
+  });
+});
+
+test('uma escala ainda sem marcação mostra os horários previstos como ponto de partida', () => {
+  const row = {
+    attendance_id: null,
+    shift_template_id: 1,
+    entry_time: null,
+    exit_time: null,
+    breaks: [],
+    shift_snapshot: { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] },
+  };
+  assert.deepEqual(attendanceDraftFromRecord(row), {
+    shiftTemplateId: '1',
+    entryTime: '08:30',
+    exitTime: '18:00',
+    breaks: { lunch: { startTime: '12:30', endTime: '14:00', skipped: false } },
   });
 });

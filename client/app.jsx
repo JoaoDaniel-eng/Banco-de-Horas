@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDown, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Download, FileSpreadsheet, FileText, Home, LogOut, Menu, Moon, Palette, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, Sun, Users, Wallet, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { attendanceBreakDrafts, attendanceBreakPayload } from './attendance-payload.js';
+import { attendanceDraftFromRecord, attendanceBreakDrafts, attendanceBreakPayload } from './attendance-payload.js';
+import { createAttendanceAutosaver } from './attendance-autosave.js';
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const monthNow = () => today().slice(0, 7);
@@ -145,53 +146,181 @@ function Analysts({ notify, refresh, setRefresh }) {
   return <><PageHeading eyebrow="Pessoas" title="Analistas" subtitle="Cadastre os nomes da equipe e consulte o saldo atual de cada pessoa."><Button tone="primary" onClick={openAdd}><Plus size={15} /> Adicionar analista</Button></PageHeading>{error && <div className="notice">{error}</div>}<section className="surface section-card"><div className="section-title"><div><h2>Equipe cadastrada</h2><p>{rows.length} analista{rows.length === 1 ? '' : 's'} ativo{rows.length === 1 ? '' : 's'}</p></div><Users size={17} color="var(--accent)" /></div>{rows.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Analista</th><th>Saldo bancário</th><th>Cadastrado em</th><th style={{ textAlign: 'right' }}>Ações</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><Person name={row.name} initials={row.initials} /></td><td className={`number ${row.balanceMinutes < 0 ? 'negative' : ''}`}>{minutesLabel(row.balanceMinutes)}</td><td className="text-muted">{prettyDate(String(row.created_at).slice(0, 10))}</td><td><div className="row-actions"><Button size="small" onClick={() => openEdit(row)}>Editar</Button><Button size="small" tone="danger" onClick={() => setModal({ type: 'delete', row })}>Excluir</Button></div></td></tr>)}</tbody></table></div> : <div className="empty"><strong>Cadastre o primeiro analista</strong>Os nomes são inseridos pelo gerente e não são contas de acesso.<br /><Button tone="primary" size="small" onClick={openAdd} style={{ marginTop: 13 }}><Plus size={13} /> Adicionar</Button></div>}</section>{modal?.type === 'add' || modal?.type === 'edit' ? <Modal title={modal.type === 'add' ? 'Adicionar analista' : 'Editar nome'} description="O cadastro contém apenas o nome do analista." onClose={() => setModal(null)} onSubmit={save} busy={busy}><div className="field"><label htmlFor="analyst-name">Nome</label><input id="analyst-name" autoFocus className="input" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} /></div></Modal> : null}{modal?.type === 'delete' && <Modal title="Arquivar analista?" description={`O acesso da pessoa será removido da lista ativa. Os registros de ponto e o histórico financeiro de ${modal.row.name} serão preservados.`} onClose={() => setModal(null)} onSubmit={archive} busy={busy} submitLabel="Confirmar exclusão" danger />}</>;
 }
 
-function Attendance({ notify }) {
-  const [date, setDate] = useState(today()); const [rows, setRows] = useState([]); const [shifts, setShifts] = useState([]); const [drafts, setDrafts] = useState({}); const [busyId, setBusyId] = useState(''); const [error, setError] = useState(''); const [loadedDate, setLoadedDate] = useState('');
-  const draftStorageKey = `time-control-attendance-drafts:${date}`;
+function Attendance({ notify, setRefresh }) {
+  const [date, setDate] = useState(today());
+  const [rows, setRows] = useState([]);
+  const [shifts, setShifts] = useState([]);
+  const [drafts, setDrafts] = useState({});
+  const [saveStates, setSaveStates] = useState({});
+  const [scheduleStates, setScheduleStates] = useState({});
+  const [error, setError] = useState('');
+  const dateRef = useRef(date); dateRef.current = date;
+  const rowsRef = useRef(rows); rowsRef.current = rows;
+  const shiftsRef = useRef(shifts); shiftsRef.current = shifts;
+  const draftsRef = useRef(drafts); draftsRef.current = drafts;
+  const mountedRef = useRef(false);
+  const latestVersionRef = useRef(new Map());
+  const scheduleVersionRef = useRef(new Map());
+  const draftStorageKey = (forDate) => `time-control-attendance-drafts:${forDate}`;
+
+  function readCachedDrafts(forDate) {
+    try { return JSON.parse(sessionStorage.getItem(draftStorageKey(forDate)) || '{}'); }
+    catch { return {}; }
+  }
+  function storeCachedDraft(forDate, analystId, draft) {
+    try {
+      const cached = readCachedDrafts(forDate);
+      cached[analystId] = draft;
+      sessionStorage.setItem(draftStorageKey(forDate), JSON.stringify(cached));
+    } catch { /* O armazenamento de sessão pode estar indisponível. */ }
+  }
+  function clearCachedDraft(forDate, analystId) {
+    try {
+      const cached = readCachedDrafts(forDate);
+      delete cached[analystId];
+      if (Object.keys(cached).length) sessionStorage.setItem(draftStorageKey(forDate), JSON.stringify(cached));
+      else sessionStorage.removeItem(draftStorageKey(forDate));
+    } catch { /* O registro já foi salvo no banco. */ }
+  }
+  function makePayload(row, draft, forDate, templates) {
+    if (!row || !draft?.shiftTemplateId) return null;
+    const shift = templates.find((item) => String(item.id) === String(draft.shiftTemplateId)) || row.shift_snapshot;
+    if (!shift) return null;
+    return {
+      date: forDate,
+      analystId: row.analyst_id,
+      body: {
+        shiftTemplateId: Number(draft.shiftTemplateId),
+        entryTime: draft.entryTime || null,
+        exitTime: draft.exitTime || null,
+        breaks: attendanceBreakPayload(shift.breaks || [], draft.breaks),
+      },
+    };
+  }
+  function queueAttendanceSave(row, draft, forDate = dateRef.current, templates = shiftsRef.current) {
+    const payload = makePayload(row, draft, forDate, templates);
+    if (!payload || !autosaverRef.current) return;
+    const key = `${forDate}:${row.analyst_id}`;
+    const version = autosaverRef.current.schedule(key, payload);
+    latestVersionRef.current.set(key, version);
+  }
+  const autosaverRef = useRef(null);
+  if (!autosaverRef.current) {
+    autosaverRef.current = createAttendanceAutosaver({
+      delayMs: 650,
+      save: async (key, payload, version) => {
+        const result = await api(`/attendance/${payload.analystId}/${payload.date}`, {
+          method: 'PUT', csrf: window.__tcCsrf, headers: { 'Idempotency-Key': crypto.randomUUID() }, body: payload.body,
+        });
+        if (latestVersionRef.current.get(key) === version) clearCachedDraft(payload.date, payload.analystId);
+        if (mountedRef.current && dateRef.current === payload.date) {
+          setRows((current) => current.map((row) => row.analyst_id === payload.analystId
+            ? { ...row, ...result, attendance_id: result.id, shift_template_id: result.shift_template_id, is_day_off: false }
+            : row));
+        }
+        if (mountedRef.current) setRefresh?.((value) => value + 1);
+      },
+      onState: (key, status, version, payload, saveError) => {
+        if (status === 'waiting') latestVersionRef.current.set(key, version);
+        if (latestVersionRef.current.get(key) !== version || !mountedRef.current) return;
+        setSaveStates((current) => ({ ...current, [payload.analystId]: { status, message: saveError?.message || '' } }));
+      },
+    });
+  }
+
   const load = useCallback(async () => {
+    const requestedDate = date;
     setError('');
     try {
-      const [data, templates] = await Promise.all([api(`/attendance?date=${date}`), api('/shifts')]);
-      setRows(data); setShifts(templates);
-      let savedDrafts = {};
-      try { savedDrafts = JSON.parse(sessionStorage.getItem(draftStorageKey) || '{}'); } catch { savedDrafts = {}; }
-      setDrafts(Object.fromEntries(data.map((row) => {
-        const cached = savedDrafts[row.analyst_id] || {};
-        const templateId = cached.shiftTemplateId || row.shift_template_id || row.shift_snapshot?.id || '';
-        const shift = templates.find((item) => String(item.id) === String(templateId)) || row.shift_snapshot;
-        return [row.analyst_id, {
-          shiftTemplateId: templateId ? String(templateId) : '',
-          entryTime: Object.prototype.hasOwnProperty.call(cached, 'entryTime') ? cached.entryTime : clock(row.entry_time) || shift?.startTime || '',
-          exitTime: Object.prototype.hasOwnProperty.call(cached, 'exitTime') ? cached.exitTime : clock(row.exit_time) || shift?.endTime || '',
-          breaks: attendanceBreakDrafts(shift?.breaks || [], row.breaks || [], cached.breaks || {}, shift?.startTime),
-        }];
-      })));
-      setLoadedDate(date);
-    } catch (e) { setError(e.message); }
+      const [data, templates] = await Promise.all([api(`/attendance?date=${requestedDate}`), api('/shifts')]);
+      if (dateRef.current !== requestedDate) return;
+      const cached = readCachedDrafts(requestedDate);
+      const nextDrafts = Object.fromEntries(data.map((row) => [row.analyst_id, attendanceDraftFromRecord(row, templates, cached[row.analyst_id] || {})]));
+      rowsRef.current = data; shiftsRef.current = templates; draftsRef.current = nextDrafts;
+      setRows(data); setShifts(templates); setDrafts(nextDrafts); setSaveStates({}); setScheduleStates({});
+      for (const [analystId, cachedDraft] of Object.entries(cached)) {
+        if (!cachedDraft) continue;
+        const row = data.find((item) => item.analyst_id === analystId);
+        if (row) queueAttendanceSave(row, nextDrafts[analystId], requestedDate, templates);
+      }
+    } catch (loadError) {
+      if (dateRef.current === requestedDate) setError(loadError.message);
+    }
   }, [date]);
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    if (loadedDate !== date) return;
-    try { sessionStorage.setItem(draftStorageKey, JSON.stringify(drafts)); } catch { /* O armazenamento de sessão pode estar indisponível. */ }
-  }, [drafts, date, draftStorageKey, loadedDate]);
-  const displayRows = rows.map((row) => { const selected = shifts.find((item) => String(item.id) === String(drafts[row.analyst_id]?.shiftTemplateId)); return { ...row, shift_snapshot: selected || row.shift_snapshot }; });
-  function change(id, key, value, breakKey, field) { setDrafts((previous) => { const next = { ...previous, [id]: { ...previous[id], breaks: { ...previous[id].breaks } } }; if (breakKey) next[id].breaks[breakKey] = { ...next[id].breaks[breakKey], [field]: value }; else next[id][key] = value; return next; }); }
-  function chooseShift(row, value) {
-    const shift = shifts.find((item) => String(item.id) === value);
-    setDrafts((previous) => ({ ...previous, [row.analyst_id]: { ...(previous[row.analyst_id] || {}), shiftTemplateId: value, entryTime: shift?.startTime || '', exitTime: shift?.endTime || '', breaks: attendanceBreakDrafts(shift?.breaks || [], [], {}, shift?.startTime) } }));
+
+  useEffect(() => { mountedRef.current = true; load(); return () => { mountedRef.current = false; autosaverRef.current?.flushAll(); }; }, [load]);
+
+  function change(id, key, value, breakKey, field) {
+    const previous = draftsRef.current[id] || { breaks: {} };
+    const nextDraft = { ...previous, breaks: { ...(previous.breaks || {}) } };
+    if (breakKey) nextDraft.breaks[breakKey] = { ...(nextDraft.breaks[breakKey] || {}), [field]: value };
+    else nextDraft[key] = value;
+    const next = { ...draftsRef.current, [id]: nextDraft };
+    draftsRef.current = next; setDrafts(next);
+    setSaveStates((current) => { const updated = { ...current }; delete updated[id]; return updated; });
+    storeCachedDraft(dateRef.current, id, nextDraft);
+    const row = rowsRef.current.find((item) => item.analyst_id === id);
+    queueAttendanceSave(row, nextDraft, dateRef.current, shiftsRef.current);
   }
-  async function save(row) {
-    const draft = drafts[row.analyst_id]; if (!draft || !draft.shiftTemplateId) return;
-    const shift = shifts.find((item) => String(item.id) === draft.shiftTemplateId) || row.shift_snapshot;
-    setBusyId(row.analyst_id);
+
+  async function saveSchedule(row, shift) {
+    const selectedDate = dateRef.current;
+    const key = `${selectedDate}:${row.analyst_id}`;
+    const version = (scheduleVersionRef.current.get(key) || 0) + 1;
+    scheduleVersionRef.current.set(key, version);
+    setScheduleStates((current) => ({ ...current, [row.analyst_id]: 'saving' }));
     try {
-      const breaks = attendanceBreakPayload(shift?.breaks || [], draft.breaks);
-      const result = await api(`/attendance/${row.analyst_id}/${date}`, { method: 'PUT', csrf: window.__tcCsrf, headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { shiftTemplateId: Number(draft.shiftTemplateId), entryTime: draft.entryTime || null, exitTime: draft.exitTime || null, breaks } });
-      try { const savedDrafts = JSON.parse(sessionStorage.getItem(draftStorageKey) || '{}'); delete savedDrafts[row.analyst_id]; sessionStorage.setItem(draftStorageKey, JSON.stringify(savedDrafts)); } catch { /* A gravação no servidor já foi concluída. */ }
-      notify(result.status === 'complete' ? `Registro salvo. Saldo do dia: ${minutesLabel(result.daily_balance_minutes)}.` : 'Marcações salvas como pendentes; ainda não alteraram o banco de horas.'); await load();
-    } catch (e) { notify(e.message); } finally { setBusyId(''); }
+      const result = await api('/schedule', { method: 'PUT', csrf: window.__tcCsrf, body: { analystId: row.analyst_id, date: selectedDate, shiftTemplateId: Number(shift.id), isDayOff: false } });
+      if (scheduleVersionRef.current.get(key) !== version || dateRef.current !== selectedDate) return;
+      setRows((current) => current.map((item) => item.analyst_id === row.analyst_id ? { ...item, ...result } : item));
+      setScheduleStates((current) => ({ ...current, [row.analyst_id]: 'saved' }));
+      setRefresh?.((value) => value + 1);
+    } catch (scheduleError) {
+      if (scheduleVersionRef.current.get(key) === version && dateRef.current === selectedDate) {
+        setScheduleStates((current) => ({ ...current, [row.analyst_id]: 'error' }));
+        notify(`A escala não foi salva: ${scheduleError.message}`);
+      }
+    }
   }
-  return <><PageHeading eyebrow="Registro diário" title="Controle de ponto" subtitle="Escolha a escala, registre os horários e confira o saldo do dia ao salvar."><div className="field" style={{ minWidth: 150 }}><label htmlFor="attendance-date">Data</label><input id="attendance-date" type="date" className="input" value={date} onChange={(e) => setDate(e.target.value)} /></div></PageHeading>{error && <div className="notice">{error}</div>}<section className="surface section-card"><div className="section-title"><div><h2>Marcações · {prettyDate(date)}</h2><p>Registros incompletos permanecem pendentes e não movimentam o saldo.</p></div><Button size="small" onClick={load}><RefreshCw size={13} /> Atualizar</Button></div>{rows.length ? <div className="table-wrap"><table className="data-table" style={{ minWidth: 1480 }}><thead><tr><th>Analista</th><th>Escala</th><th>Entrada</th><th>Almoço · saída</th><th>Almoço · retorno</th><th>Saída</th><th>Trabalhado</th><th>Saldo</th><th>Registro</th><th /></tr></thead><tbody>{displayRows.map((row) => { const draft = drafts[row.analyst_id]; const shift = row.shift_snapshot; const plan = shift?.breaks || []; const br = (key) => draft?.breaks?.[key] || {}; const hasLunch = plan.some((item) => item.key === 'lunch'); const inputDisabled = !shift; return <tr key={row.analyst_id}><td><Person name={row.name} /></td><td><select aria-label={`Escala de ${row.name}`} className="select table-input" value={draft?.shiftTemplateId || ''} onChange={(e) => chooseShift(row, e.target.value)}><option value="">Selecione escala</option>{shifts.map((item) => <option value={item.id} key={item.id} disabled={item.active === false}>{item.name}{item.active === false ? ' · inativa' : ''} · {item.startTime}–{item.endTime}</option>)}</select></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.entryTime || ''} onChange={(e) => change(row.analyst_id, 'entryTime', e.target.value)} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').startTime || ''} onChange={(e) => change(row.analyst_id, '', e.target.value, 'lunch', 'startTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').endTime || ''} onChange={(e) => change(row.analyst_id, '', e.target.value, 'lunch', 'endTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.exitTime || ''} onChange={(e) => change(row.analyst_id, 'exitTime', e.target.value)} /></td><td className="number">{row.minutes_worked == null ? '—' : minutesLabel(row.minutes_worked)}</td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td><td><Badge tone={row.status === 'complete' ? 'ok' : 'warn'}>{row.status === 'complete' ? 'Completo' : 'Pendente'}</Badge></td><td><Button size="small" tone="primary" disabled={!draft?.shiftTemplateId || busyId === row.analyst_id} onClick={() => save(row)}>{busyId === row.analyst_id ? 'Salvando…' : 'Salvar'}</Button></td></tr>; })}</tbody></table></div> : <div className="empty"><strong>Nenhum analista ativo para esta data</strong>Cadastre pessoas para começar a registrar ponto.</div>}<div className="notice info" style={{ marginTop: 14 }}>Selecione a escala de cada pessoa antes de registrar os horários. O almoço vem predefinido conforme a escala e pode ser ajustado; campos de entrada, almoço e saída são salvos somente ao clicar em Salvar.</div></section></>;
+
+  function chooseShift(row, value) {
+    const shift = shiftsRef.current.find((item) => String(item.id) === value);
+    if (!shift) return;
+    const previous = draftsRef.current[row.analyst_id] || {};
+    const hasPendingMark = Boolean(readCachedDrafts(dateRef.current)[row.analyst_id]);
+    const hasSavedMark = Boolean(row.attendance_id || hasPendingMark);
+    const nextDraft = {
+      ...previous,
+      shiftTemplateId: value,
+      entryTime: hasSavedMark ? previous.entryTime || '' : shift.startTime || '',
+      exitTime: hasSavedMark ? previous.exitTime || '' : shift.endTime || '',
+      breaks: hasSavedMark
+        ? attendanceBreakDrafts(shift.breaks || [], row.breaks || [], previous.breaks || {}, shift.startTime)
+        : attendanceBreakDrafts(shift.breaks || [], [], {}, shift.startTime),
+    };
+    const next = { ...draftsRef.current, [row.analyst_id]: nextDraft };
+    draftsRef.current = next; setDrafts(next);
+    setSaveStates((current) => { const updated = { ...current }; delete updated[row.analyst_id]; return updated; });
+    setScheduleStates((current) => { const updated = { ...current }; delete updated[row.analyst_id]; return updated; });
+    if (row.attendance_id || hasPendingMark) {
+      storeCachedDraft(dateRef.current, row.analyst_id, nextDraft);
+      queueAttendanceSave(row, nextDraft, dateRef.current, shiftsRef.current);
+    } else void saveSchedule(row, shift);
+  }
+
+  const displayRows = rows.map((row) => {
+    const selected = shifts.find((item) => String(item.id) === String(drafts[row.analyst_id]?.shiftTemplateId));
+    return { ...row, shift_snapshot: selected || row.shift_snapshot };
+  });
+
+  return <><PageHeading eyebrow="Registro diário" title="Controle de ponto" subtitle="Os horários são salvos automaticamente; o saldo atualizado vai para o banco de horas."><div className="field" style={{ minWidth: 150 }}><label htmlFor="attendance-date">Data</label><input id="attendance-date" type="date" className="input" value={date} onChange={(event) => { autosaverRef.current?.flushAll(); setDate(event.target.value); }} /></div></PageHeading>{error && <div className="notice">{error}</div>}<section className="surface section-card"><div className="section-title"><div><h2>Marcações · {prettyDate(date)}</h2><p>Ao apagar um horário, a correção também atualiza o banco de horas.</p></div></div>{rows.length ? <div className="table-wrap"><table className="data-table" style={{ minWidth: 1380 }}><thead><tr><th>Analista</th><th>Escala</th><th>Entrada</th><th>Almoço · saída</th><th>Almoço · retorno</th><th>Saída</th><th>Trabalhado</th><th>Saldo</th><th>Registro</th><th>Salvamento</th></tr></thead><tbody>{displayRows.map((row) => {
+    const draft = drafts[row.analyst_id]; const shift = row.shift_snapshot; const plan = shift?.breaks || [];
+    const br = (key) => draft?.breaks?.[key] || {}; const hasLunch = plan.some((item) => item.key === 'lunch'); const inputDisabled = !shift;
+    const saveState = saveStates[row.analyst_id]; const scheduleState = scheduleStates[row.analyst_id];
+    const statusText = saveState?.status === 'waiting' ? 'Salvando em instantes…' : saveState?.status === 'saving' ? 'Salvando…' : saveState?.status === 'saved' ? 'Salvo automaticamente' : saveState?.status === 'error' ? 'Falha ao salvar' : scheduleState === 'saving' ? 'Salvando escala…' : scheduleState === 'saved' ? 'Escala salva' : scheduleState === 'error' ? 'Falha ao salvar escala' : 'Altere um horário para atualizar';
+    const retryKey = `${date}:${row.analyst_id}`;
+    return <tr key={row.analyst_id}><td><Person name={row.name} /></td><td><select aria-label={`Escala de ${row.name}`} className="select table-input" value={draft?.shiftTemplateId || ''} onChange={(event) => chooseShift(row, event.target.value)}><option value="" disabled={Boolean(draft?.shiftTemplateId)}>Selecione escala</option>{shifts.map((item) => <option value={item.id} key={item.id} disabled={item.active === false}>{item.name}{item.active === false ? ' · inativa' : ''} · {item.startTime}–{item.endTime}</option>)}</select></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.entryTime || ''} onChange={(event) => change(row.analyst_id, 'entryTime', event.target.value)} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').startTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'startTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').endTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'endTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.exitTime || ''} onChange={(event) => change(row.analyst_id, 'exitTime', event.target.value)} /></td><td className="number">{row.minutes_worked == null ? '—' : minutesLabel(row.minutes_worked)}</td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td><td><Badge tone={row.status === 'complete' ? 'ok' : 'warn'}>{row.status === 'complete' ? 'Completo' : 'Pendente'}</Badge></td><td><div className={`autosave-status ${saveState?.status === 'error' || scheduleState === 'error' ? 'error' : ''}`} role="status">{statusText}{saveState?.status === 'error' && <button className="autosave-retry" onClick={() => autosaverRef.current?.retry(retryKey)}>Tentar novamente</button>}{scheduleState === 'error' && <button className="autosave-retry" onClick={() => { const selected = shiftsRef.current.find((item) => String(item.id) === String(draftsRef.current[row.analyst_id]?.shiftTemplateId)); if (selected) void saveSchedule(row, selected); }}>Tentar novamente</button>}</div></td></tr>;
+  })}</tbody></table></div> : <div className="empty"><strong>Nenhum analista ativo para esta data</strong>Cadastre pessoas para começar a registrar ponto.</div>}<div className="notice info" style={{ marginTop: 14 }}>Escolha a escala e preencha entrada, almoço e saída. Cada alteração é salva automaticamente após uma breve pausa; marcações incompletas ficam pendentes. Se apagar uma marcação, o efeito anterior é compensado no banco de horas.</div></section></>;
 }
 
 function Bank({ notify }) {
