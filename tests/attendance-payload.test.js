@@ -1,24 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  attendanceDraftForShift,
   attendanceBreakDrafts,
   attendanceBreakPayload,
   attendanceDraftFromRecord,
   attendanceSavePayload,
   defaultLunchForStart,
+  fillMissingAttendanceTimes,
   fillPlannedAttendanceTimes,
 } from '../client/attendance-payload.js';
 
 const shift = { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] };
 
-test('omite horários vazios das pausas e preserva a marcação skipped no payload', () => {
+test('envia horários vazios das pausas como null e preserva skipped sem horários', () => {
   const result = attendanceBreakPayload(
     [{ key: 'morning' }, { key: 'lunch' }],
     { morning: { startTime: '', endTime: '', skipped: false }, lunch: { startTime: '', endTime: '', skipped: true } },
   );
   assert.deepEqual(result, [
-    { key: 'morning', skipped: false },
+    { key: 'morning', startTime: null, endTime: null, skipped: false },
     { key: 'lunch', skipped: true },
   ]);
   assert.equal(JSON.stringify(result).includes('"startTime":""'), false);
@@ -40,17 +40,21 @@ test('sugestões de almoço dependem do início da escala, mas não viram rascun
   assert.deepEqual(attendanceBreakDrafts(shift.breaks), { lunch: { startTime: '', endTime: '', skipped: false } });
 });
 
-test('selecionar uma escala preenche entrada e saída vazias sem sobrescrever horários digitados', () => {
-  assert.deepEqual(attendanceDraftForShift({ entryTime: '', exitTime: '' }, shift), {
-    entryTime: '08:30',
-    exitTime: '18:00',
-    shiftTemplateId: '1',
-  });
-  assert.deepEqual(attendanceDraftForShift({ entryTime: '08:42', exitTime: '18:10' }, shift), {
-    entryTime: '08:42',
-    exitTime: '18:10',
-    shiftTemplateId: '1',
-  });
+test('campos de marcação vazios não recebem horários previstos só por selecionar uma escala', () => {
+  assert.deepEqual(fillMissingAttendanceTimes({ entryTime: '', exitTime: '' }, shift), { entryTime: '', exitTime: '' });
+  assert.deepEqual(fillMissingAttendanceTimes({ entryTime: '08:42', exitTime: '' }, shift), { entryTime: '08:42', exitTime: '' });
+});
+
+test('digitar apenas a entrada envia saída vazia como null e não confirma almoço previsto', () => {
+  const result = attendanceSavePayload(
+    { analyst_id: 'analyst-1', attendance_id: null, shift_template_id: 1, shift_snapshot: shift },
+    { shiftTemplateId: '1', entryTime: '08:45', exitTime: '', breaks: { lunch: { startTime: '', endTime: '', skipped: false } } },
+    shift,
+    '2026-12-05',
+  );
+  assert.equal(result.body.entryTime, '08:45');
+  assert.equal(result.body.exitTime, null);
+  assert.deepEqual(result.body.breaks, [{ key: 'lunch', startTime: null, endTime: null, skipped: false }]);
 });
 
 test('preencher horários previstos exige chamada explícita e não substitui marcações já informadas', () => {
@@ -83,6 +87,17 @@ test('registro pendente reabre com campos vazios e preserva skipped', () => {
     entryTime: '',
     exitTime: '',
     breaks: { lunch: { startTime: '', endTime: '', skipped: true } },
+  });
+});
+
+test('ponto salvo com saída apagada reabre com entrada salva e saída vazia', () => {
+  const row = {
+    attendance_id: 'attendance-2', shift_template_id: 1, entry_time: '08:30:00', exit_time: null,
+    breaks: [{ key: 'lunch', startTime: null, endTime: null, skipped: false }], shift_snapshot: shift,
+  };
+  assert.deepEqual(attendanceDraftFromRecord(row), {
+    shiftTemplateId: '1', entryTime: '08:30', exitTime: '',
+    breaks: { lunch: { startTime: '', endTime: '', skipped: false } },
   });
 });
 

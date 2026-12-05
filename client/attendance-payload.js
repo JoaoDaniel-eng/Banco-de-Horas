@@ -6,18 +6,10 @@ export function defaultLunchForStart(startTime) {
 
 const timeValue = (value) => value ? String(value).slice(0, 5) : '';
 
-export function fillMissingAttendanceTimes(draft = {}, shift = {}) {
+export function fillMissingAttendanceTimes(draft = {}) {
   return {
-    entryTime: draft.entryTime || shift.startTime || '',
-    exitTime: draft.exitTime || shift.endTime || '',
-  };
-}
-
-export function attendanceDraftForShift(draft = {}, shift = {}) {
-  return {
-    ...draft,
-    shiftTemplateId: String(shift.id ?? draft.shiftTemplateId ?? ''),
-    ...fillMissingAttendanceTimes(draft, shift),
+    entryTime: draft.entryTime || '',
+    exitTime: draft.exitTime || '',
   };
 }
 
@@ -34,7 +26,12 @@ export function fillPlannedAttendanceTimes(draft = {}, shift = {}) {
       skipped: false,
     }];
   }));
-  return { ...draft, ...fillMissingAttendanceTimes(draft, shift), breaks };
+  return {
+    ...draft,
+    entryTime: draft.entryTime || shift.startTime || '',
+    exitTime: draft.exitTime || shift.endTime || '',
+    breaks,
+  };
 }
 
 export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts = {}) {
@@ -79,8 +76,8 @@ export function attendanceBreakPayload(shiftBreaks = [], draftBreaks = {}) {
     if (marked.skipped) return { key: plan.key, skipped: true };
     return {
       key: plan.key,
-      ...(marked.startTime ? { startTime: marked.startTime } : {}),
-      ...(marked.endTime ? { endTime: marked.endTime } : {}),
+      startTime: marked.startTime || null,
+      endTime: marked.endTime || null,
       skipped: false,
     };
   });

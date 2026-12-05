@@ -14,21 +14,14 @@ export function balanceResetMovement(balanceMinutes, date) {
   };
 }
 
-export async function attendanceContributionTotal(client, analystId, attendanceId) {
+export async function attendanceContribution(client, analystId, attendanceId) {
   const { rows } = await client.query(
-    `SELECT source.movement_type,source.amount_minutes
-     FROM bank_transactions source
-     WHERE source.analyst_id=$1 AND source.source_attendance_id=$2
-     ORDER BY source.created_at ASC,source.id ASC`,
+    'SELECT COALESCE(SUM(amount_minutes),0)::int AS total FROM bank_transactions WHERE analyst_id=$1 AND source_attendance_id=$2',
     [analystId, attendanceId],
   );
-  let contributionMinutes = 0;
-  for (const row of rows) {
-    const amount = Number(row.amount_minutes);
-    if (!Number.isInteger(amount)) throw new Error('Movimentação do ponto contém minutos inválidos.');
-    contributionMinutes += amount;
-  }
-  return contributionMinutes;
+  const total = Number(rows[0]?.total ?? 0);
+  if (!Number.isInteger(total)) throw new Error('Movimentação do ponto contém minutos inválidos.');
+  return total;
 }
 
 export async function currentBalance(client, analystId) {

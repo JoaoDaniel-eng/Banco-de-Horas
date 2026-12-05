@@ -40,6 +40,13 @@ test('almoço não informado mantém a marcação pendente e não altera o saldo
   assert.equal(result.dailyBalanceMinutes, null);
 });
 
+test('entrada isolada não herda saída ou almoço previstos e permanece pendente', () => {
+  const result = calculateAttendance({ entryTime: '08:45', exitTime: null, shift: shifts[1], breaks: [{ key: 'lunch', skipped: false }] });
+  assert.equal(result.complete, false);
+  assert.equal(result.minutesWorked, null);
+  assert.equal(result.dailyBalanceMinutes, null);
+});
+
 test('sem almoço conclui o dia e credita os 90 minutos previstos', () => {
   const result = calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', skipped: true }] });
   assert.equal(result.complete, true);
@@ -73,5 +80,9 @@ test('marcações inválidas lançam ValidationError 422 com mensagem útil', ()
   assert.throws(
     () => calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', startTime: '12:30', endTime: '12:00' }] }),
     (error) => error instanceof ValidationError && error.status === 422 && error.message === 'Almoço: retorno deve ser posterior à saída.',
+  );
+  assert.throws(
+    () => calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', startTime: '08:00', endTime: '09:00' }] }),
+    (error) => error instanceof ValidationError && error.status === 422 && error.message === 'Almoço: horário fora da jornada marcada.',
   );
 });

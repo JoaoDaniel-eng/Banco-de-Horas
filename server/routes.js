@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from './db/pool.js';
 import { calculateAttendance, formatDaysAndHours } from './services/calculation.js';
-import { appendMovement, attendanceContributionTotal, balanceResetMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
+import { appendMovement, attendanceContribution, balanceResetMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
 import { attendanceLedgerChanges } from './services/attendance-ledger.js';
 import { resolveAttendanceShift } from './services/attendance-shift.js';
 import { summarizeCurrentAttendance } from './services/dashboard-summary.js';
@@ -16,6 +16,23 @@ api.use(requireAuth);
 
 const analystId = z.object({ id: uuid });
 const checkDate = (value) => { if (!dateText.safeParse(value).success) return false; const [year, month, day] = value.split('-').map(Number); if (year < 1900 || year > 9999) return false; const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; };
+const currentSaoPauloMonth = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(now);
+const asJson = (value, fallback) => {
+  if (typeof value !== 'string') return value ?? fallback;
+  try { return JSON.parse(value); } catch { return fallback; }
+};
+const canonicalize = (value) => Array.isArray(value) ? value.map(canonicalize) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])])) : value;
+const normalizedTime = (value) => value ? String(value).slice(0, 5) : null;
+const normalizedBreaks = (value) => asJson(value, []).map((item) => item.skipped
+  ? { key: item.key, skipped: true }
+  : { key: item.key, startTime: normalizedTime(item.startTime), endTime: normalizedTime(item.endTime), skipped: false })
+  .sort((left, right) => String(left.key).localeCompare(String(right.key)));
+const sameAttendanceInputs = (existing, snapshot, entryTime, exitTime, breaks) => Boolean(existing)
+  && JSON.stringify(canonicalize(asJson(existing.shift_snapshot, null))) === JSON.stringify(canonicalize(snapshot))
+  && normalizedTime(existing.entry_time) === normalizedTime(entryTime)
+  && normalizedTime(existing.exit_time) === normalizedTime(exitTime)
+  && JSON.stringify(normalizedBreaks(existing.breaks)) === JSON.stringify(normalizedBreaks(breaks));
 const initials = (name) => name.trim().split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
 const templateShape = (row) => ({ id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks, active: row.active });
 
@@ -122,12 +139,13 @@ api.get('/attendance', async (req, res) => {
 
 const attendanceBody = z.object({ shiftTemplateId: z.number().int().positive().optional(), changeShift: z.boolean().optional(), entryTime: timeText, exitTime: timeText, breaks: z.array(z.object({ key: z.string().min(1).max(24), startTime: timeText.optional(), endTime: timeText.optional(), skipped: z.boolean().optional() })).max(4) });
 
-api.put('/attendance/:analystId/:date', async (req, res) => {
+export function createAttendancePutHandler(database = pool) {
+  return async (req, res) => {
   const path = z.object({ analystId: uuid, date: dateText }).safeParse(req.params);
   const body = attendanceBody.safeParse(req.body);
   const idempotency = z.string().uuid().safeParse(req.get('Idempotency-Key'));
   if (!path.success || !checkDate(path.data.date) || !body.success || !idempotency.success || (body.data.changeShift && body.data.shiftTemplateId === undefined)) return res.status(400).json({ error: 'validation_error', message: 'Dados do ponto inválidos ou chave da operação ausente.' });
-  const client = await pool.connect();
+  const client = await database.connect();
   try {
     await client.query('BEGIN');
     await lockAnalyst(client, path.data.analystId);
@@ -170,22 +188,31 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     }
     const snapshot = resolution.snapshot;
     const selectedTemplateId = resolution.shiftTemplateId;
+    const savedBreaks = body.data.breaks.map((item) => item.skipped
+      ? { key: item.key, skipped: true }
+      : { key: item.key, startTime: item.startTime ?? null, endTime: item.endTime ?? null, skipped: false });
+    const rulesQuery = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
+    const rules = rulesQuery.rows[0]?.value || {};
+    const calculated = calculateAttendance({ entryTime: body.data.entryTime, exitTime: body.data.exitTime, shift: snapshot, breaks: savedBreaks, rules });
+    const current = existing.rows[0];
+    if (current?.status === 'complete' && calculated.complete && sameAttendanceInputs(current, snapshot, body.data.entryTime, body.data.exitTime, savedBreaks)) {
+      const balance = await currentBalance(client, path.data.analystId);
+      await client.query('COMMIT');
+      return res.json({ ...current, shift_template_id: selectedTemplateId, shiftChanged: false, calculation: calculated, balanceMinutes: balance });
+    }
     if (resolution.changed) {
       await client.query(`INSERT INTO work_schedules(analyst_id,work_date,shift_template_id,shift_snapshot,is_day_off)
         VALUES($1,$2::date,$3,$4::jsonb,false) ON CONFLICT(analyst_id,work_date) DO UPDATE
         SET shift_template_id=EXCLUDED.shift_template_id,shift_snapshot=EXCLUDED.shift_snapshot,is_day_off=false`,
       [path.data.analystId, path.data.date, selectedTemplateId, JSON.stringify(snapshot)]);
     }
-    const rulesQuery = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
-    const rules = rulesQuery.rows[0]?.value || {};
-    const calculated = calculateAttendance({ entryTime: body.data.entryTime, exitTime: body.data.exitTime, shift: snapshot, breaks: body.data.breaks, rules });
     const saved = await client.query(`INSERT INTO attendance(analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision)
       VALUES($1,$2::date,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,1)
       ON CONFLICT(analyst_id,work_date) DO UPDATE SET shift_snapshot=EXCLUDED.shift_snapshot,entry_time=EXCLUDED.entry_time,exit_time=EXCLUDED.exit_time,breaks=EXCLUDED.breaks,status=EXCLUDED.status,minutes_worked=EXCLUDED.minutes_worked,daily_balance_minutes=EXCLUDED.daily_balance_minutes,revision=attendance.revision+1,updated_at=now()
       RETURNING id,analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision,updated_at`,
-    [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(body.data.breaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes]);
+    [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(savedBreaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes]);
     const attendanceId = saved.rows[0].id;
-    const priorContribution = await attendanceContributionTotal(client, path.data.analystId, attendanceId);
+    const priorContribution = await attendanceContribution(client, path.data.analystId, attendanceId);
     const changes = attendanceLedgerChanges(priorContribution, calculated, path.data.date);
     let index = 0;
     for (const movement of changes) {
@@ -195,18 +222,28 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     await client.query('COMMIT');
     res.json({ ...saved.rows[0], shift_template_id: selectedTemplateId, shiftChanged: resolution.changed, calculation: calculated, balanceMinutes: balance });
   } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
-});
+  };
+}
 
-api.get('/dashboard/summary', async (req, res) => {
-  const month = z.string().regex(/^\d{4}-\d{2}$/).safeParse(req.query.month);
-  if (!month.success) return res.status(400).json({ error: 'validation_error', message: 'Informe mês no formato AAAA-MM.' });
-  const from = `${month.data}-01`;
-  const [records, settings] = await Promise.all([
-    pool.query(`SELECT shift_snapshot,entry_time,exit_time,breaks,status FROM attendance WHERE work_date >= $1::date AND work_date < ($1::date + interval '1 month') AND status='complete'`, [from]),
-    pool.query("SELECT value FROM app_settings WHERE key='calculation_rules'"),
-  ]);
-  res.json(summarizeCurrentAttendance(records.rows, settings.rows[0]?.value || {}));
-});
+api.put('/attendance/:analystId/:date', createAttendancePutHandler());
+
+export function createDashboardSummaryHandler(database = pool, now = () => new Date()) {
+  return async (req, res) => {
+    const requestedMonth = req.query.month === undefined ? currentSaoPauloMonth(now()) : req.query.month;
+    const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).safeParse(requestedMonth);
+    if (!month.success) return res.status(400).json({ error: 'validation_error', message: 'Informe mês no formato AAAA-MM.' });
+    const from = `${month.data}-01`;
+    const [records, settings] = await Promise.all([
+      database.query(`SELECT shift_snapshot,entry_time,exit_time,breaks,status FROM attendance WHERE work_date >= $1::date AND work_date < ($1::date + interval '1 month') AND status='complete'`, [from]),
+      database.query("SELECT value FROM app_settings WHERE key='calculation_rules'"),
+    ]);
+    return res.json(summarizeCurrentAttendance(records.rows, settings.rows[0]?.value || {}, (error) => {
+      console.error('Dashboard attendance calculation failed:', error?.name || 'Error');
+    }));
+  };
+}
+
+api.get('/dashboard/summary', createDashboardSummaryHandler());
 
 api.get('/bank', async (req, res) => {
   const analyst = uuid.safeParse(req.query.analystId);
