@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { pool, requireDatabase } from './db/pool.js';
 import { api } from './routes.js';
-import { httpErrorResponse } from './services/http-error-response.js';
+import { ValidationError } from './services/errors.js';
 
 const app = express();
 const secure = process.env.COOKIE_SECURE !== 'false';
@@ -41,7 +41,7 @@ app.post('/api/auth/login', limiter, csrf, requireDatabase, async (req, res) => 
 });
 app.post('/api/auth/logout', csrf, (req, res) => req.session.destroy(() => { res.clearCookie('tc_admin_session', { httpOnly: true, secure, sameSite: 'none', path: '/' }); res.status(204).end(); }));
 app.use('/api', requireDatabase, api);
-app.use((error, _req, res, _next) => { console.error('API error:', error?.code || error?.name || 'unknown'); if (!res.headersSent) { const response = httpErrorResponse(error); res.status(response.status).json(response.body); } });
+app.use((error, _req, res, _next) => { console.error('API error:', error?.code || error?.name || 'unknown'); if (res.headersSent) return; if (error instanceof ValidationError) return res.status(422).json({ error: error.code, message: error.message }); res.status(500).json({ error: 'internal_error', message: 'Não foi possível concluir a operação.' }); });
 const server = app.listen(3001, '0.0.0.0', () => console.log('API dev disponível na porta 3001'));
 process.on('SIGTERM', () => server.close(async () => { await pool?.end(); process.exit(0); }));
 process.on('SIGINT', () => server.close(async () => { await pool?.end(); process.exit(0); }));

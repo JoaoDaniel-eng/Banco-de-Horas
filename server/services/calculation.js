@@ -1,3 +1,5 @@
+import { ValidationError } from './errors.js';
+
 export function toMinutes(value) {
   if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new ValidationError('Horário inválido. Use HH:MM.');
   const [hours, minutes] = value.split(':').map(Number);
@@ -25,19 +27,8 @@ export function formatDaysAndHours(value, dayMinutes = 450) {
   return sign + (parts.join(' e ') || '0 horas');
 }
 
-export class ValidationError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'ValidationError';
-    this.status = 422;
-    this.code = 'validation_error';
-  }
-}
-
 export function calculateAttendance({ entryTime, exitTime, shift, breaks, rules = {} }) {
-  if (!shift || !Array.isArray(shift.breaks) || !Array.isArray(breaks)) throw new ValidationError('Escala e intervalos são necessários para calcular o ponto.');
-  const coffeeBreakMinutes = rules.coffeeBreakMinutes ?? 30;
-  if (!Number.isInteger(coffeeBreakMinutes) || coffeeBreakMinutes < 0 || coffeeBreakMinutes > 240) throw new ValidationError('A pausa fixa de café deve estar entre 0 e 240 minutos.');
+  if (!shift || !Array.isArray(shift.breaks) || !Array.isArray(breaks)) throw new Error('Escala e intervalos são necessários para calcular o ponto.');
   const start = toMinutes(shift.startTime);
   const end = toMinutes(shift.endTime);
   if (end <= start) throw new ValidationError('Escalas noturnas não estão configuradas.');
@@ -77,8 +68,8 @@ export function calculateAttendance({ entryTime, exitTime, shift, breaks, rules 
     if (actualIntervals[i][0] < actualIntervals[i - 1][1]) throw new ValidationError('Os intervalos não podem se sobrepor.');
   }
   const intervalMinutes = actualIntervals.reduce((sum, [out, back]) => sum + back - out, 0);
-  const minutesWorked = exit - entry - intervalMinutes - coffeeBreakMinutes;
-  const plannedMinutes = end - start - plannedBreaks.reduce((sum, item) => sum + item.plannedMinutes, 0) - coffeeBreakMinutes;
+  const minutesWorked = exit - entry - intervalMinutes;
+  const plannedMinutes = end - start - plannedBreaks.reduce((sum, item) => sum + item.plannedMinutes, 0);
   if (plannedMinutes < 0 || minutesWorked < 0) throw new ValidationError('A duração efetiva ou prevista não pode ser negativa.');
   const late = Math.max(0, entry - start);
   const earlyStart = Math.max(0, start - entry);

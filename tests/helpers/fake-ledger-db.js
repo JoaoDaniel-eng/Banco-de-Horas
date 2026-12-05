@@ -1,126 +1,62 @@
-const keyFor = (analystId, date) => `${analystId}:${String(date).slice(0, 10)}`;
-const parseJson = (value, fallback) => {
-  if (typeof value !== 'string') return value ?? fallback;
-  try { return JSON.parse(value); } catch { return fallback; }
-};
+import { calculateAttendance } from '../../server/services/calculation.js';
+import { currentBalance } from '../../server/services/bank-ledger.js';
+import { isUnchangedAttendance, normalizeBreaks, recordAttendanceLedger } from '../../server/services/attendance-ledger.js';
 
-export class FakeLedgerDb {
-  constructor({ templates = [], schedules = [], rules = {} } = {}) {
-    this.templates = new Map(templates.map((template) => [Number(template.id), template]));
-    this.schedules = new Map(schedules.map((schedule) => [keyFor(schedule.analyst_id, schedule.work_date), schedule]));
-    this.attendance = new Map();
-    this.transactions = [];
-    this.rules = rules;
-    this.nextAttendanceId = 1;
-    this.nextTransactionId = 1;
-    this.clock = 0;
-    this.client = { query: (sql, values) => this.query(sql, values), release: () => {} };
-  }
-
-  async connect() { return this.client; }
-
-  async query(sql, values = []) {
-    const statement = String(sql).replace(/\s+/g, ' ').trim();
-    const normalized = statement.toLowerCase();
-    if (/^(begin|commit|rollback)$/.test(normalized)) return { rows: [], rowCount: 0 };
-    if (normalized.startsWith('select pg_advisory_xact_lock(')) return { rows: [{}], rowCount: 1 };
-
-    if (normalized.startsWith('select 1 from bank_transactions where idempotency_key like')) {
-      const prefix = String(values[0] || '').replace(/%$/, '');
-      const duplicate = this.transactions.some((row) => row.idempotency_key?.startsWith(prefix));
-      return { rows: duplicate ? [{ '?column?': 1 }] : [], rowCount: duplicate ? 1 : 0 };
-    }
-
-    if (normalized.startsWith('select * from attendance where analyst_id=$1')) {
-      const row = this.attendance.get(keyFor(values[0], values[1]));
-      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
-    }
-
-    if (normalized.startsWith('select shift_template_id,shift_snapshot,is_day_off from work_schedules')) {
-      const row = this.schedules.get(keyFor(values[0], values[1]));
-      return { rows: row ? [{ shift_template_id: row.shift_template_id, shift_snapshot: row.shift_snapshot, is_day_off: row.is_day_off }] : [], rowCount: row ? 1 : 0 };
-    }
-
-    if (normalized.startsWith('select id,slug,name,start_time,end_time,breaks from shift_templates')) {
-      const template = this.templates.get(Number(values[0]));
-      return { rows: template?.active !== false ? [template] : [], rowCount: template?.active !== false && template ? 1 : 0 };
-    }
-
-    if (normalized.includes("from app_settings where key='calculation_rules'")) {
-      return { rows: [{ value: this.rules }], rowCount: 1 };
-    }
-
-    if (normalized.startsWith('insert into work_schedules(')) {
-      const [analystId, date, shiftTemplateId, snapshotValue, isDayOff] = values;
-      const row = {
-        analyst_id: analystId,
-        work_date: String(date).slice(0, 10),
-        shift_template_id: shiftTemplateId,
-        shift_snapshot: parseJson(snapshotValue, null),
-        is_day_off: isDayOff,
-      };
-      this.schedules.set(keyFor(analystId, date), row);
-      return { rows: [row], rowCount: 1 };
-    }
-
-    if (normalized.startsWith('insert into attendance(')) {
-      const [analystId, date, snapshotValue, entryTime, exitTime, breaksValue, status, minutesWorked, dailyBalanceMinutes] = values;
-      const key = keyFor(analystId, date);
-      const previous = this.attendance.get(key);
-      const row = {
-        id: previous?.id || `attendance-${this.nextAttendanceId++}`,
-        analyst_id: analystId,
-        work_date: String(date).slice(0, 10),
-        shift_snapshot: parseJson(snapshotValue, null),
-        entry_time: entryTime,
-        exit_time: exitTime,
-        breaks: parseJson(breaksValue, []),
-        status,
-        minutes_worked: minutesWorked,
-        daily_balance_minutes: dailyBalanceMinutes,
-        revision: previous ? previous.revision + 1 : 1,
-        updated_at: new Date(Date.UTC(2026, 0, 1, 0, 0, this.clock++)).toISOString(),
-      };
-      this.attendance.set(key, row);
-      return { rows: [{ ...row }], rowCount: 1 };
-    }
-
-    if (normalized.includes('sum(amount_minutes)') && normalized.includes('source_attendance_id=$2')) {
-      const total = this.transactions
-        .filter((row) => row.analyst_id === values[0] && row.source_attendance_id === values[1])
-        .reduce((sum, row) => sum + row.amount_minutes, 0);
-      return { rows: [{ total }], rowCount: 1 };
-    }
-
-    if (normalized.includes('sum(amount_minutes)') && normalized.includes('where analyst_id=$1')) {
-      const balance = this.transactions
-        .filter((row) => row.analyst_id === values[0])
-        .reduce((sum, row) => sum + row.amount_minutes, 0);
-      return { rows: [{ balance }], rowCount: 1 };
-    }
-
-    if (normalized.startsWith('insert into bank_transactions(')) {
-      const [analystId, movementType, date, amount, before, after, reason, attendanceId, idempotencyKey, reversalOf] = values;
-      if (!Number.isInteger(amount) || amount === 0) throw new Error('CHECK constraint amount_minutes <> 0 failed');
-      if (after !== before + amount) throw new Error('CHECK constraint balance_after = balance_before + amount_minutes failed');
-      const row = {
-        id: this.nextTransactionId++,
-        analyst_id: analystId,
-        movement_type: movementType,
-        occurred_on: String(date).slice(0, 10),
-        amount_minutes: amount,
-        balance_before: before,
-        balance_after: after,
-        reason,
-        source_attendance_id: attendanceId,
-        idempotency_key: idempotencyKey,
-        reversal_of: reversalOf,
-        created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, this.clock++)).toISOString(),
-      };
-      this.transactions.push(row);
-      return { rows: [{ ...row }], rowCount: 1 };
-    }
-
-    throw new Error(`FakeLedgerDb received unsupported SQL: ${statement}`);
-  }
+// Banco em memória que responde às consultas SQL do livro-razão (bank-ledger.js) respeitando os CHECKs da tabela.
+export function makeFakeLedgerDb() {
+  const rows = [];
+  const keys = new Set();
+  let clock = 0;
+  let id = 0;
+  const client = {
+    async query(sql, p = []) {
+      const s = sql.replace(/\s+/g, ' ').trim();
+      if (s.startsWith('SELECT COALESCE(SUM(amount_minutes),0)::int AS balance')) {
+        return { rows: [{ balance: rows.filter((r) => r.analyst_id === p[0]).reduce((sum, r) => sum + r.amount_minutes, 0) }] };
+      }
+      if (s.startsWith('SELECT COALESCE(SUM(amount_minutes),0)::int AS total FROM bank_transactions WHERE analyst_id=$1 AND source_attendance_id=$2')) {
+        return { rows: [{ total: rows.filter((r) => r.analyst_id === p[0] && r.source_attendance_id === p[1]).reduce((sum, r) => sum + r.amount_minutes, 0) }] };
+      }
+      if (s.startsWith('INSERT INTO bank_transactions')) {
+        const [analyst_id, movement_type, occurred_on, amount_minutes, balance_before, balance_after, reason, source_attendance_id, idempotency_key] = p;
+        if (amount_minutes === 0) throw new Error('CHECK amount_minutes<>0');
+        if (balance_after !== balance_before + amount_minutes) throw new Error('CHECK balance_after');
+        if (idempotency_key) { if (keys.has(idempotency_key)) throw new Error('UNIQUE idempotency_key'); keys.add(idempotency_key); }
+        const row = { id: ++id, analyst_id, movement_type, occurred_on, amount_minutes, balance_before, balance_after, reason, source_attendance_id, created_at: ++clock };
+        rows.push(row);
+        return { rows: [row] };
+      }
+      throw new Error(`SQL não simulado: ${s.slice(0, 80)}`);
+    },
+  };
+  return { rows, client, balance: (analystId) => currentBalance(client, analystId) };
 }
+
+// Mesma composição da rota PUT /attendance: calcula, ignora salvamento idêntico, grava o ponto e lança a diferença.
+export function makeAttendanceSaver(db) {
+  const attendance = new Map();
+  return async function save({ analystId, date, shift, entryTime, exitTime, breaks, rules = {}, idempotencyPrefix }) {
+    const calculated = calculateAttendance({ entryTime, exitTime, shift, breaks, rules });
+    const key = `${analystId}:${date}`;
+    const existing = attendance.get(key);
+    const normalized = normalizeBreaks(breaks);
+    if (isUnchangedAttendance(existing, { snapshot: shift, entryTime, exitTime, breaks: normalized, calculated })) {
+      return { unchanged: true, calculated, balance: await db.balance(analystId) };
+    }
+    const row = {
+      id: existing?.id || `att-${attendance.size + 1}`, shift_snapshot: shift, entry_time: entryTime, exit_time: exitTime, breaks: normalized,
+      status: calculated.complete ? 'complete' : 'pending', minutes_worked: calculated.minutesWorked, daily_balance_minutes: calculated.dailyBalanceMinutes,
+      revision: (existing?.revision || 0) + 1,
+    };
+    attendance.set(key, row);
+    const changes = await recordAttendanceLedger(db.client, { analystId, attendanceId: row.id, date, calculated, idempotencyPrefix });
+    return { unchanged: false, calculated, changes, balance: await db.balance(analystId), revision: row.revision };
+  };
+}
+
+export const shifts = {
+  e1: { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] },
+  e2: { id: 2, startTime: '10:00', endTime: '19:30', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] },
+  e3: { id: 3, startTime: '12:00', endTime: '20:00', breaks: [] },
+};
+export const lunch = (startTime, endTime) => [{ key: 'lunch', startTime, endTime, skipped: false }];

@@ -1,82 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeCurrentAttendance } from '../server/services/dashboard-summary.js';
-import { createDashboardSummaryHandler } from '../server/routes.js';
+import { currentMonthSaoPaulo, summarizeMonthAttendance } from '../server/services/dashboard-summary.js';
+import { isUnchangedAttendance, normalizeBreaks } from '../server/services/attendance-ledger.js';
 
-const shift = { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] };
-const mark = (entry_time, exit_time) => ({
-  status: 'complete', entry_time, exit_time, shift_snapshot: shift,
-  breaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:00', skipped: false }],
+const e1 = { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] };
+const dia = (entry, exit) => ({ shift_snapshot: e1, entry_time: entry, exit_time: exit, breaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:00', skipped: false }] });
+
+test('ERRO 4: extras e atrasos vêm do estado atual dos pontos, não da soma de lançamentos compensados', () => {
+  // ponto corrigido de +60 para +30 de extra: antes o dashboard somava 60 + 30 = 90
+  assert.deepEqual(summarizeMonthAttendance([dia('08:30:00', '18:30:00')]), { overtimeMinutes: 30, lateMinutes: 0, skipped: 0 });
 });
 
-test('dashboard calcula extras e atrasos do estado atual após edição da marcação', () => {
-  const original = mark('08:30', '18:30');
-  const edited = mark('08:40', '18:10');
-  const result = summarizeCurrentAttendance([edited, mark('08:30', '18:00')]);
-  assert.deepEqual(result, { overtimeMinutes: 10, lateMinutes: 10 });
-  assert.notEqual(original.exit_time, edited.exit_time);
+test('soma vários dias, converte atraso em valor positivo e ignora marcações incompletas', () => {
+  const pendente = { ...dia('08:30', null) };
+  const resumo = summarizeMonthAttendance([dia('08:30', '19:00'), dia('08:45', '18:00'), pendente]);
+  assert.equal(resumo.overtimeMinutes, 60);
+  assert.equal(resumo.lateMinutes, 15);
 });
 
-test('dashboard mostra somente a hora extra atualizada após corrigir +60 para +30', () => {
-  const edited = mark('08:30', '18:30');
-  assert.deepEqual(summarizeCurrentAttendance([edited]), { overtimeMinutes: 30, lateMinutes: 0 });
+test('respeita as regras configuradas e não derruba o resumo por um ponto inválido', () => {
+  assert.equal(summarizeMonthAttendance([dia('08:45', '18:00')], { debitLateArrival: false }).lateMinutes, 0);
+  const invalido = dia('18:00', '09:00');
+  assert.deepEqual(summarizeMonthAttendance([invalido, dia('08:30', '18:20')]), { overtimeMinutes: 20, lateMinutes: 0, skipped: 1 });
 });
 
-test('dashboard ignora registros pendentes e tolera JSON serializado', () => {
-  const complete = mark('08:30', '18:10');
-  const result = summarizeCurrentAttendance([
-    { ...complete, status: 'pending' },
-    { ...complete, shift_snapshot: JSON.stringify(shift), breaks: JSON.stringify(complete.breaks) },
-  ]);
-  assert.deepEqual(result, { overtimeMinutes: 10, lateMinutes: 0 });
+test('mês atual é calculado no fuso America/Sao_Paulo', () => {
+  assert.equal(currentMonthSaoPaulo(new Date('2026-12-01T02:00:00Z')), '2026-11');
+  assert.equal(currentMonthSaoPaulo(new Date('2026-12-01T12:00:00Z')), '2026-12');
 });
 
-test('dashboard ignora e registra sem dados sensíveis o recálculo inválido de um dia', () => {
-  const log = [];
-  const result = summarizeCurrentAttendance([
-    { ...mark('08:30', '18:30'), exit_time: '25:00' },
-    mark('08:30', '18:10'),
-  ], {}, (error) => log.push(error.name));
-  assert.deepEqual(result, { overtimeMinutes: 10, lateMinutes: 0 });
-  assert.deepEqual(log, ['ValidationError']);
-});
-
-test('endpoint summary soma o recálculo atual do mês e valida o mês AAAA-MM', async () => {
-  const calls = [];
-  const database = { query: async (sql, values) => {
-    calls.push([sql, values]);
-    return sql.includes('FROM attendance') ? { rows: [mark('08:30', '18:30')] } : { rows: [{ value: {} }] };
-  } };
-  let statusCode = 200;
-  let payload;
-  const response = { status(code) { statusCode = code; return this; }, json(value) { payload = value; return this; } };
-  await createDashboardSummaryHandler(database)({ query: { month: '2026-12' } }, response);
-  assert.equal(statusCode, 200);
-  assert.deepEqual(payload, { overtimeMinutes: 30, lateMinutes: 0 });
-  assert.deepEqual(calls.find(([, values]) => values)?.[1], ['2026-12-01']);
-  assert.equal(calls.length, 2);
-});
-
-test('endpoint summary rejeita mês malformado sem consultar o banco', async () => {
-  let queries = 0;
-  const database = { query: async () => { queries += 1; return { rows: [] }; } };
-  let statusCode = 200;
-  let payload;
-  const response = { status(code) { statusCode = code; return this; }, json(value) { payload = value; return this; } };
-  await createDashboardSummaryHandler(database)({ query: { month: '2026-13' } }, response);
-  assert.equal(statusCode, 400);
-  assert.equal(payload.error, 'validation_error');
-  assert.equal(queries, 0);
-});
-
-test('endpoint summary usa o mês atual de America/Sao_Paulo quando month é omitido', async () => {
-  let attendanceArgs;
-  const database = { query: async (sql, values) => {
-    if (sql.includes('FROM attendance')) attendanceArgs = values;
-    return { rows: [] };
-  } };
-  const response = { json(value) { this.payload = value; return this; } };
-  await createDashboardSummaryHandler(database, () => new Date('2026-12-01T02:59:00.000Z'))({ query: {} }, response);
-  assert.deepEqual(attendanceArgs, ['2026-11-01']);
-  assert.deepEqual(response.payload, { overtimeMinutes: 0, lateMinutes: 0 });
+test('comparação de salvamento idêntico aceita HH:MM:SS do banco e ignora a ordem dos intervalos', () => {
+  const calculated = { complete: true, minutesWorked: 480, dailyBalanceMinutes: 0 };
+  const salvo = { entry_time: '08:30', exit_time: '18:00', shift_snapshot: e1, status: 'complete', minutes_worked: 480, daily_balance_minutes: 0, breaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:00', skipped: false }] };
+  const igual = { snapshot: e1, entryTime: '08:30', exitTime: '18:00', breaks: normalizeBreaks([{ key: 'lunch', startTime: '12:30:00', endTime: '14:00', skipped: false }]), calculated };
+  assert.equal(isUnchangedAttendance(salvo, igual), true);
+  assert.equal(isUnchangedAttendance(salvo, { ...igual, exitTime: '18:05' }), false);
+  assert.equal(isUnchangedAttendance(salvo, { ...igual, calculated: { ...calculated, dailyBalanceMinutes: 5 } }), false, 'regras mudaram: precisa recalcular');
+  assert.equal(isUnchangedAttendance(salvo, { ...igual, snapshot: { ...e1, endTime: '17:00' } }), false);
+  assert.equal(isUnchangedAttendance(undefined, igual), false);
+  assert.deepEqual(normalizeBreaks([{ key: 'lunch', startTime: '12:30', endTime: '14:00', skipped: true }]), [{ key: 'lunch', skipped: true }]);
 });

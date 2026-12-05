@@ -9,7 +9,6 @@ import { pipeline } from 'node:stream/promises';
 import pg from 'pg';
 import { S3Client, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
-import { processExpiredObjectBatches } from './backup-retention.js';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL é obrigatória; sem acesso ao PostgreSQL não é possível registrar a execução do backup.');
 const url = new URL(process.env.DATABASE_URL);
@@ -58,11 +57,12 @@ async function pruneOldObjects(bucket) {
   do {
     const listed = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: 'time-control/', ContinuationToken: token }));
     const expired = (listed.Contents || []).filter((item) => item.Key && item.LastModified && item.LastModified.getTime() < cutoff).map((item) => ({ Key: item.Key }));
-    await processExpiredObjectBatches(expired.map((item) => item.Key), {
-      deleteBatch: (keys) => s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true } })),
-      markExpired: (keys) => pool.query("UPDATE backup_runs SET status='expired',message='Arquivo removido conforme política de retenção.' WHERE object_key=ANY($1::text[])", [keys]),
-      warn: (message) => console.warn(message),
-    });
+    for (let offset = 0; offset < expired.length; offset += 1000) {
+      const batch = expired.slice(offset, offset + 1000);
+      await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: batch, Quiet: true } }));
+      const keys = batch.map((item) => item.Key);
+      await pool.query("UPDATE backup_runs SET status='expired',message='Arquivo removido conforme política de retenção.' WHERE object_key=ANY($1::text[])", [keys]);
+    }
     token = listed.IsTruncated ? listed.NextContinuationToken : undefined;
   } while (token);
 }

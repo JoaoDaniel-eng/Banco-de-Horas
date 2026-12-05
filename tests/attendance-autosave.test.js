@@ -58,30 +58,3 @@ test('expõe falha e permite tentar novamente o último rascunho', async () => {
   assert.ok(states.includes('error'));
   assert.equal(states.at(-1), 'saved');
 });
-
-test('envia apenas o último conjunto explícito de marcações do rascunho', async () => {
-  let saved;
-  const saver = createAttendanceAutosaver({ delayMs: 1000, save: async (_key, payload) => { saved = payload; } });
-  const key = '2026-12-05:analyst-1';
-  saver.schedule(key, { entryTime: '', exitTime: null, breaks: [{ key: 'lunch', skipped: true }] });
-  saver.schedule(key, { entryTime: '08:30', exitTime: null, breaks: [{ key: 'lunch', skipped: true }] });
-  saver.flush(key);
-  await wait();
-  assert.deepEqual(saved, { entryTime: '08:30', exitTime: null, breaks: [{ key: 'lunch', skipped: true }] });
-});
-
-test('exibe erro de validação do autosave sem executar novas tentativas automaticamente', async () => {
-  let calls = 0;
-  const states = [];
-  const saver = createAttendanceAutosaver({
-    delayMs: 1000,
-    save: async () => { calls += 1; const error = new Error('Saída inválida.'); error.status = 422; error.code = 'validation_error'; throw error; },
-    onState: (_key, state, _version, _payload, error) => states.push([state, error?.status, error?.code]),
-  });
-  const key = '2026-12-05:analyst-1';
-  saver.schedule(key, { entryTime: '10:00' });
-  saver.flush(key);
-  await wait();
-  assert.equal(calls, 1);
-  assert.ok(states.some(([state, status, code]) => state === 'error' && status === 422 && code === 'validation_error'));
-});

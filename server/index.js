@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool, requireDatabase } from './db/pool.js';
 import { api } from './routes.js';
-import { httpErrorResponse } from './services/http-error-response.js';
+import { ValidationError } from './services/errors.js';
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -90,8 +90,8 @@ app.get('/{*splat}', (_req, res, next) => {
 app.use((error, _req, res, _next) => {
   console.error('Request failed:', error?.code || error?.name || 'unknown_error');
   if (res.headersSent) return;
-  const response = httpErrorResponse(error);
-  res.status(response.status).json(response.body);
+  if (error instanceof ValidationError) return res.status(422).json({ error: error.code, message: error.message });
+  res.status(error?.status || 500).json({ error: 'internal_error', message: 'Não foi possível concluir a operação. Verifique os dados e tente novamente.' });
 });
 
 const server = app.listen(port, '0.0.0.0', () => console.log(`Time Control disponível na porta ${port}`));

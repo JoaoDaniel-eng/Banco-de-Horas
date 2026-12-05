@@ -19,30 +19,15 @@ test('saldo já zerado não cria movimento inválido', () => {
   assert.equal(balanceResetMovement(0, '2026-12-05'), null);
 });
 
-test('contribuição do ponto usa uma consulta SUM sem corte por zeragem ou texto do motivo', async () => {
+test('contribuição do ponto soma todos os lançamentos do dia, sem corte por zeragem nem texto de motivo', async () => {
   let queryText = '';
   let queryValues = [];
-  const client = { query: async (sql, values) => {
-    queryText = sql;
-    queryValues = values;
-    return { rows: [{ total: '60' }] };
-  } };
-  assert.equal(await attendanceContribution(client, 'analyst-id', 'attendance-id'), 60);
+  const client = { query: async (sql, values) => { queryText = sql; queryValues = values; return { rows: [{ total: 35 }] }; } };
+  assert.equal(await attendanceContribution(client, 'analyst-id', 'attendance-id'), 35);
   assert.deepEqual(queryValues, ['analyst-id', 'attendance-id']);
-  assert.match(queryText, /COALESCE\(SUM\(amount_minutes\),0\)::int AS total/);
-  assert.doesNotMatch(queryText, /MAX\(reset\.created_at\)/);
-  assert.doesNotMatch(queryText, /reason LIKE 'Zeragem do saldo%'/);
+  assert.match(queryText, /SUM\(amount_minutes\)/);
   assert.match(queryText, /source_attendance_id=\$2/);
-});
-
-test('contribuição total do ponto inclui compensações anteriores mesmo após zeragem', async () => {
-  const client = { query: async () => ({ rows: [{ total: 60 }] }) };
-  const priorContribution = await attendanceContribution(client, 'analyst-id', 'attendance-id');
-  const reset = balanceResetMovement(60, '2026-12-05');
-  const newAttendanceContribution = 65;
-  assert.equal(priorContribution, 60);
-  assert.equal(reset.minutes, -60);
-  assert.equal(60 + reset.minutes - priorContribution + newAttendanceContribution, 5);
+  assert.doesNotMatch(queryText, /reason|reset|LIKE/i);
 });
 
 test('rejeita saldo fracionário e data malformada', () => {

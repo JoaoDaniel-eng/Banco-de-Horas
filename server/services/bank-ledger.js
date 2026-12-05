@@ -14,14 +14,14 @@ export function balanceResetMovement(balanceMinutes, date) {
   };
 }
 
+// Quanto este ponto já contribui para o saldo: soma de TODOS os lançamentos e compensações ligados a ele.
+// Não depende de zeragens nem de texto livre de motivo; editar um dia ajusta o saldo só pela diferença.
 export async function attendanceContribution(client, analystId, attendanceId) {
   const { rows } = await client.query(
     'SELECT COALESCE(SUM(amount_minutes),0)::int AS total FROM bank_transactions WHERE analyst_id=$1 AND source_attendance_id=$2',
     [analystId, attendanceId],
   );
-  const total = Number(rows[0]?.total ?? 0);
-  if (!Number.isInteger(total)) throw new Error('Movimentação do ponto contém minutos inválidos.');
-  return total;
+  return Number(rows[0]?.total || 0);
 }
 
 export async function currentBalance(client, analystId) {

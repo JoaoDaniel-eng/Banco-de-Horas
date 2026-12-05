@@ -1,26 +1,29 @@
 import { calculateAttendance } from './calculation.js';
 
-function asJson(value, fallback) {
-  if (typeof value !== 'string') return value ?? fallback;
-  try { return JSON.parse(value); } catch { return fallback; }
+// Horas extras e atrasos do mês calculados do estado ATUAL de cada ponto completo.
+export function summarizeMonthAttendance(rows, rules = {}) {
+  let overtimeMinutes = 0;
+  let lateMinutes = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    try {
+      const result = calculateAttendance({
+        entryTime: row.entry_time ? String(row.entry_time).slice(0, 5) : null,
+        exitTime: row.exit_time ? String(row.exit_time).slice(0, 5) : null,
+        shift: row.shift_snapshot,
+        breaks: row.breaks || [],
+        rules,
+      });
+      if (!result.complete) continue;
+      for (const item of result.components) {
+        if (item.type === 'overtime') overtimeMinutes += item.minutes;
+        if (item.type === 'late') lateMinutes += Math.abs(item.minutes);
+      }
+    } catch { skipped += 1; }
+  }
+  return { overtimeMinutes, lateMinutes, skipped };
 }
 
-export function summarizeCurrentAttendance(rows = [], rules = {}, onCalculationError = () => {}) {
-  return rows.reduce((summary, row) => {
-    if (row.status !== 'complete') return summary;
-    try {
-      const shift = asJson(row.shift_snapshot, null);
-      const breaks = asJson(row.breaks, []);
-      if (!shift || !Array.isArray(breaks)) return summary;
-      const result = calculateAttendance({ entryTime: row.entry_time, exitTime: row.exit_time, shift, breaks, rules });
-      if (!result.complete) return summary;
-      for (const item of result.components) {
-        if (item.type === 'overtime') summary.overtimeMinutes += item.minutes;
-        if (item.type === 'late') summary.lateMinutes += Math.abs(item.minutes);
-      }
-    } catch (error) {
-      onCalculationError(error);
-    }
-    return summary;
-  }, { overtimeMinutes: 0, lateMinutes: 0 });
+export function currentMonthSaoPaulo(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(now).slice(0, 7);
 }

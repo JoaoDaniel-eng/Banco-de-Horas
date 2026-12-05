@@ -5,68 +5,55 @@ export function defaultLunchForStart(startTime) {
 }
 
 const timeValue = (value) => value ? String(value).slice(0, 5) : '';
+const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
-export function fillMissingAttendanceTimes(draft = {}) {
-  return {
-    entryTime: draft.entryTime || '',
-    exitTime: draft.exitTime || '',
-  };
-}
-
-export function fillPlannedAttendanceTimes(draft = {}, shift = {}) {
-  const defaults = defaultLunchForStart(shift.startTime);
-  const breaks = Object.fromEntries((shift.breaks || []).map((plan) => {
-    const current = draft.breaks?.[plan.key] || {};
-    if (plan.key !== 'lunch' || current.skipped) {
-      return [plan.key, { startTime: current.startTime || '', endTime: current.endTime || '', skipped: Boolean(current.skipped) }];
-    }
-    return [plan.key, {
-      startTime: current.startTime || defaults?.startTime || '',
-      endTime: current.endTime || defaults?.endTime || '',
-      skipped: false,
-    }];
-  }));
-  return {
-    ...draft,
-    entryTime: draft.entryTime || shift.startTime || '',
-    exitTime: draft.exitTime || shift.endTime || '',
-    breaks,
-  };
-}
-
+// Rascunho dos intervalos: só o que foi salvo ou digitado. Nada é copiado da escala automaticamente.
 export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts = {}) {
   return Object.fromEntries(plans.map((plan) => {
-    const savedMark = savedMarks.find((item) => item.key === plan.key);
-    const saved = savedMark || {};
+    const saved = savedMarks.find((item) => item.key === plan.key) || {};
     const cached = cachedDrafts[plan.key] || {};
-    const skipped = Object.prototype.hasOwnProperty.call(cached, 'skipped')
-      ? Boolean(cached.skipped)
-      : Boolean(saved.skipped);
-    const startTime = skipped ? '' : Object.prototype.hasOwnProperty.call(cached, 'startTime')
-      ? cached.startTime
-      : savedMark ? timeValue(saved.startTime) : '';
-    const endTime = skipped ? '' : Object.prototype.hasOwnProperty.call(cached, 'endTime')
-      ? cached.endTime
-      : savedMark ? timeValue(saved.endTime) : '';
-    return [plan.key, { startTime, endTime, skipped }];
+    return [plan.key, {
+      startTime: has(cached, 'startTime') ? cached.startTime : timeValue(saved.startTime),
+      endTime: has(cached, 'endTime') ? cached.endTime : timeValue(saved.endTime),
+      skipped: has(cached, 'skipped') ? Boolean(cached.skipped) : Boolean(saved.skipped),
+    }];
   }));
 }
 
 export function attendanceDraftFromRecord(row, templates = [], cached = {}) {
   const templateId = cached.shiftTemplateId || row.shift_template_id || row.shift_snapshot?.id || '';
-  const selectedTemplate = templates.find((item) => String(item.id) === String(templateId));
-  const shift = row.shift_snapshot && String(templateId) === String(row.shift_snapshot.id)
-    ? row.shift_snapshot
-    : selectedTemplate || row.shift_snapshot;
+  const shift = templates.find((item) => String(item.id) === String(templateId)) || row.shift_snapshot;
+  // Dia ainda sem ponto salvo e sem nada digitado: já vem com os horários previstos (editáveis), marcado como "não salvo".
+  if (!row.attendance_id && shift && Object.keys(cached).length === 0) {
+    return { shiftTemplateId: templateId ? String(templateId) : '', ...scheduledDraft(shift), scheduledFill: true };
+  }
   return {
     shiftTemplateId: templateId ? String(templateId) : '',
-    entryTime: Object.prototype.hasOwnProperty.call(cached, 'entryTime')
-      ? cached.entryTime
-      : timeValue(row.entry_time),
-    exitTime: Object.prototype.hasOwnProperty.call(cached, 'exitTime')
-      ? cached.exitTime
-      : timeValue(row.exit_time),
+    entryTime: has(cached, 'entryTime') ? cached.entryTime : timeValue(row.entry_time),
+    exitTime: has(cached, 'exitTime') ? cached.exitTime : timeValue(row.exit_time),
     breaks: attendanceBreakDrafts(shift?.breaks || [], row.breaks || [], cached.breaks || {}),
+  };
+}
+
+// Ao escolher/trocar a escala: dia sem ponto salvo recebe os horários previstos da nova escala;
+// dia com ponto salvo ou rascunho digitado mantém o que já está lá.
+export function draftAfterShiftChange(previous = {}, shift, { hasSavedMark = false, savedBreaks = [] } = {}) {
+  const base = { ...previous, shiftTemplateId: String(shift.id) };
+  if (hasSavedMark) return { ...base, breaks: attendanceBreakDrafts(shift.breaks || [], savedBreaks, previous.breaks || {}) };
+  return { ...base, ...scheduledDraft(shift), scheduledFill: true };
+}
+
+// Horários previstos pela escala (entrada, saída e almoço padrão).
+export function scheduledDraft(shift = {}) {
+  const lunch = defaultLunchForStart(shift.startTime);
+  return {
+    entryTime: shift.startTime || '',
+    exitTime: shift.endTime || '',
+    breaks: Object.fromEntries((shift.breaks || []).map((plan) => [plan.key, {
+      startTime: plan.key === 'lunch' ? lunch?.startTime || '' : '',
+      endTime: plan.key === 'lunch' ? lunch?.endTime || '' : '',
+      skipped: false,
+    }])),
   };
 }
 
@@ -76,25 +63,9 @@ export function attendanceBreakPayload(shiftBreaks = [], draftBreaks = {}) {
     if (marked.skipped) return { key: plan.key, skipped: true };
     return {
       key: plan.key,
-      startTime: marked.startTime || null,
-      endTime: marked.endTime || null,
+      ...(marked.startTime ? { startTime: marked.startTime } : {}),
+      ...(marked.endTime ? { endTime: marked.endTime } : {}),
       skipped: false,
     };
   });
-}
-
-export function attendanceSavePayload(row, draft, shift, date) {
-  if (!row || !draft?.shiftTemplateId || !shift) return null;
-  const savedShiftId = row.shift_snapshot?.id ?? row.shift_template_id ?? null;
-  const changedShift = savedShiftId == null || String(savedShiftId) !== String(draft.shiftTemplateId);
-  return {
-    date,
-    analystId: row.analyst_id,
-    body: {
-      ...(changedShift ? { shiftTemplateId: Number(draft.shiftTemplateId), changeShift: true } : {}),
-      entryTime: draft.entryTime || null,
-      exitTime: draft.exitTime || null,
-      breaks: attendanceBreakPayload(shift.breaks || [], draft.breaks),
-    },
-  };
 }
