@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDown, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Download, FileSpreadsheet, FileText, Home, LogOut, Menu, Moon, Palette, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, Sun, Users, Wallet, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { attendanceDraftFromRecord, attendanceBreakDrafts, attendanceSavePayload, fillPlannedAttendanceTimes } from './attendance-payload.js';
+import { attendanceDraftForShift, attendanceDraftFromRecord, attendanceBreakDrafts, attendanceSavePayload, fillPlannedAttendanceTimes } from './attendance-payload.js';
 import { createAttendanceAutosaver } from './attendance-autosave.js';
 import { balanceChartDomain } from './balance-chart.js';
 import { formatDaysAndHours, minutesLabel } from './formatters.js';
@@ -268,15 +268,17 @@ function Attendance({ notify, setRefresh }) {
       setRows((current) => current.map((item) => item.analyst_id === row.analyst_id ? { ...item, ...result } : item));
       setScheduleStates((current) => ({ ...current, [row.analyst_id]: 'saved' }));
       setRefresh?.((value) => value + 1);
+      return true;
     } catch (scheduleError) {
       if (scheduleVersionRef.current.get(key) === version && dateRef.current === selectedDate) {
         setScheduleStates((current) => ({ ...current, [row.analyst_id]: 'error' }));
         notify(`A escala não foi salva: ${scheduleError.message}`);
       }
+      return false;
     }
   }
 
-  function chooseShift(row, value) {
+  async function chooseShift(row, value) {
     const selectedShift = shiftsRef.current.find((item) => String(item.id) === value);
     const shift = row.attendance_id && String(row.shift_snapshot?.id) === String(value) ? row.shift_snapshot : selectedShift;
     if (!shift) return;
@@ -284,8 +286,7 @@ function Attendance({ notify, setRefresh }) {
     const hasPendingMark = Boolean(readCachedDrafts(dateRef.current)[row.analyst_id]);
     const hasSavedMark = Boolean(row.attendance_id || hasPendingMark);
     const nextDraft = {
-      ...previous,
-      shiftTemplateId: value,
+      ...attendanceDraftForShift(previous, shift),
       breaks: hasSavedMark
         ? attendanceBreakDrafts(shift.breaks || [], row.breaks || [], previous.breaks || {})
         : attendanceBreakDrafts(shift.breaks || [], [], previous.breaks || {}),
@@ -297,7 +298,14 @@ function Attendance({ notify, setRefresh }) {
     if (row.attendance_id || hasPendingMark) {
       storeCachedDraft(dateRef.current, row.analyst_id, nextDraft);
       queueAttendanceSave(row, nextDraft, dateRef.current, shiftsRef.current);
-    } else void saveSchedule(row, shift);
+    } else {
+      const selectedDate = dateRef.current;
+      const scheduleSaved = await saveSchedule(row, shift);
+      if (scheduleSaved && dateRef.current === selectedDate) {
+        storeCachedDraft(selectedDate, row.analyst_id, nextDraft);
+        queueAttendanceSave(row, nextDraft, selectedDate, shiftsRef.current);
+      }
+    }
   }
 
   function fillPlanned(row) {
@@ -319,14 +327,14 @@ function Attendance({ notify, setRefresh }) {
     return { ...row, shift_snapshot: keepsHistoricalSnapshot ? row.shift_snapshot : selected || row.shift_snapshot };
   });
 
-  return <><PageHeading eyebrow="Registro diário" title="Controle de ponto" subtitle="Os horários são salvos automaticamente; o saldo atualizado vai para o banco de horas."><div className="field" style={{ minWidth: 150 }}><label htmlFor="attendance-date">Data</label><input id="attendance-date" type="date" className="input" value={date} onChange={(event) => { autosaverRef.current?.flushAll(); setDate(event.target.value); }} /></div></PageHeading>{error && <div className="notice">{error}</div>}<section className="surface section-card"><div className="section-title"><div><h2>Marcações · {prettyDate(date)}</h2><p>Ao apagar um horário, a correção também atualiza o banco de horas.</p></div></div>{rows.length ? <div className="table-wrap"><table className="data-table" style={{ minWidth: 1380 }}><thead><tr><th>Analista</th><th>Escala</th><th>Horários previstos</th><th>Entrada</th><th>Almoço · saída</th><th>Almoço · retorno</th><th>Sem almoço</th><th>Saída</th><th>Trabalhado</th><th>Saldo</th><th>Registro</th><th>Salvamento</th></tr></thead><tbody>{displayRows.map((row) => {
+  return <><PageHeading eyebrow="Registro diário" title="Controle de ponto" subtitle="Ao escolher uma escala, entrada e saída previstas são preenchidas e salvas automaticamente."><div className="field" style={{ minWidth: 150 }}><label htmlFor="attendance-date">Data</label><input id="attendance-date" type="date" className="input" value={date} onChange={(event) => { autosaverRef.current?.flushAll(); setDate(event.target.value); }} /></div></PageHeading>{error && <div className="notice">{error}</div>}<section className="surface section-card"><div className="section-title"><div><h2>Marcações · {prettyDate(date)}</h2><p>Ao apagar um horário, a correção também atualiza o banco de horas.</p></div></div>{rows.length ? <div className="table-wrap"><table className="data-table" style={{ minWidth: 1280 }}><thead><tr><th>Analista</th><th>Escala</th><th>Almoço previsto</th><th>Entrada</th><th>Almoço · saída</th><th>Almoço · retorno</th><th>Saída</th><th>Trabalhado</th><th>Saldo</th><th>Registro</th><th>Salvamento</th></tr></thead><tbody>{displayRows.map((row) => {
     const draft = drafts[row.analyst_id]; const shift = row.shift_snapshot; const plan = shift?.breaks || [];
     const br = (key) => draft?.breaks?.[key] || {}; const hasLunch = plan.some((item) => item.key === 'lunch'); const inputDisabled = !shift;
     const saveState = saveStates[row.analyst_id]; const scheduleState = scheduleStates[row.analyst_id];
     const statusText = saveState?.status === 'waiting' ? 'Salvando em instantes…' : saveState?.status === 'saving' ? 'Salvando…' : saveState?.status === 'saved' ? 'Salvo automaticamente' : saveState?.status === 'error' && saveState.errorStatus === 422 ? saveState.message : saveState?.status === 'error' ? 'Falha ao salvar' : scheduleState === 'saving' ? 'Salvando escala…' : scheduleState === 'saved' ? 'Escala salva' : scheduleState === 'error' ? 'Falha ao salvar escala' : 'Altere um horário para atualizar';
     const retryKey = `${date}:${row.analyst_id}`;
-    return <tr key={row.analyst_id}><td><Person name={row.name} /></td><td><select aria-label={`Escala de ${row.name}`} className="select table-input" value={draft?.shiftTemplateId || ''} onChange={(event) => chooseShift(row, event.target.value)}><option value="" disabled={Boolean(draft?.shiftTemplateId)}>Selecione escala</option>{shifts.map((item) => <option value={item.id} key={item.id} disabled={item.active === false}>{item.name}{item.active === false ? ' · inativa' : ''} · {item.startTime}–{item.endTime}</option>)}</select></td><td><Button size="small" onClick={() => fillPlanned(row)} disabled={!shift}>Preencher previstos</Button></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.entryTime || ''} onChange={(event) => change(row.analyst_id, 'entryTime', event.target.value)} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch || Boolean(br('lunch').skipped)} value={br('lunch').startTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'startTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch || Boolean(br('lunch').skipped)} value={br('lunch').endTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'endTime')} /></td><td><label><input type="checkbox" aria-label={`Sem almoço de ${row.name}`} checked={Boolean(br('lunch').skipped)} onChange={(event) => change(row.analyst_id, '', event.target.checked, 'lunch', 'skipped')} disabled={inputDisabled || !hasLunch} /> Sem almoço</label></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.exitTime || ''} onChange={(event) => change(row.analyst_id, 'exitTime', event.target.value)} /></td><td className="number">{row.minutes_worked == null ? '—' : minutesLabel(row.minutes_worked)}</td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td><td><Badge tone={row.status === 'complete' ? 'ok' : 'warn'}>{row.status === 'complete' ? 'Completo' : 'Pendente'}</Badge></td><td><div className={`autosave-status ${saveState?.status === 'error' || scheduleState === 'error' ? 'error' : ''}`} role="status">{statusText}{saveState?.status === 'error' && saveState.errorStatus !== 422 && <button className="autosave-retry" onClick={() => autosaverRef.current?.retry(retryKey)}>Tentar novamente</button>}{scheduleState === 'error' && <button className="autosave-retry" onClick={() => { const selected = shiftsRef.current.find((item) => String(item.id) === String(draftsRef.current[row.analyst_id]?.shiftTemplateId)); if (selected) void saveSchedule(row, selected); }}>Tentar novamente</button>}</div></td></tr>;
-  })}</tbody></table></div> : <div className="empty"><strong>Nenhum analista ativo para esta data</strong>Cadastre pessoas para começar a registrar ponto.</div>}<div className="notice info" style={{ marginTop: 14 }}>A escala mostra horários previstos, mas eles só viram marcação quando você usar “Preencher previstos” ou digitar. “Sem almoço” limpa e desativa os horários do intervalo; marcações incompletas ficam pendentes e salvam automaticamente.</div></section></>;
+    return <tr key={row.analyst_id}><td><Person name={row.name} /></td><td><select aria-label={`Escala de ${row.name}`} className="select table-input" value={draft?.shiftTemplateId || ''} onChange={(event) => chooseShift(row, event.target.value)}><option value="" disabled={Boolean(draft?.shiftTemplateId)}>Selecione escala</option>{shifts.map((item) => <option value={item.id} key={item.id} disabled={item.active === false}>{item.name}{item.active === false ? ' · inativa' : ''} · {item.startTime}–{item.endTime}</option>)}</select></td><td><Button size="small" onClick={() => fillPlanned(row)} disabled={!shift}>Preencher almoço</Button></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.entryTime || ''} onChange={(event) => change(row.analyst_id, 'entryTime', event.target.value)} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').startTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'startTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').endTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'endTime')} /></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.exitTime || ''} onChange={(event) => change(row.analyst_id, 'exitTime', event.target.value)} /></td><td className="number">{row.minutes_worked == null ? '—' : minutesLabel(row.minutes_worked)}</td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td><td><Badge tone={row.status === 'complete' ? 'ok' : 'warn'}>{row.status === 'complete' ? 'Completo' : 'Pendente'}</Badge></td><td><div className={`autosave-status ${saveState?.status === 'error' || scheduleState === 'error' ? 'error' : ''}`} role="status">{statusText}{saveState?.status === 'error' && saveState.errorStatus !== 422 && <button className="autosave-retry" onClick={() => autosaverRef.current?.retry(retryKey)}>Tentar novamente</button>}{scheduleState === 'error' && <button className="autosave-retry" onClick={() => { const selected = shiftsRef.current.find((item) => String(item.id) === String(draftsRef.current[row.analyst_id]?.shiftTemplateId)); if (selected) void (async () => { const saved = await saveSchedule(row, selected); const retryDraft = draftsRef.current[row.analyst_id]; if (saved && retryDraft) { storeCachedDraft(dateRef.current, row.analyst_id, retryDraft); queueAttendanceSave(row, retryDraft, dateRef.current, shiftsRef.current); } })(); }}>Tentar novamente</button>}</div></td></tr>;
+  })}</tbody></table></div> : <div className="empty"><strong>Nenhum analista ativo para esta data</strong>Cadastre pessoas para começar a registrar ponto.</div>}<div className="notice info" style={{ marginTop: 14 }}>Ao escolher uma escala, entrada e saída são preenchidas automaticamente. Informe os horários de almoço, se precisar ajustar o saldo; marcações incompletas ficam pendentes e salvam automaticamente.</div></section></>;
 }
 
 function Bank({ notify }) {

@@ -13,6 +13,14 @@ export function fillMissingAttendanceTimes(draft = {}, shift = {}) {
   };
 }
 
+export function attendanceDraftForShift(draft = {}, shift = {}) {
+  return {
+    ...draft,
+    shiftTemplateId: String(shift.id ?? draft.shiftTemplateId ?? ''),
+    ...fillMissingAttendanceTimes(draft, shift),
+  };
+}
+
 export function fillPlannedAttendanceTimes(draft = {}, shift = {}) {
   const defaults = defaultLunchForStart(shift.startTime);
   const breaks = Object.fromEntries((shift.breaks || []).map((plan) => {

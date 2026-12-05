@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  attendanceDraftForShift,
   attendanceBreakDrafts,
   attendanceBreakPayload,
   attendanceDraftFromRecord,
@@ -37,6 +38,19 @@ test('sugestões de almoço dependem do início da escala, mas não viram rascun
   assert.deepEqual(defaultLunchForStart('10:00'), { startTime: '14:00', endTime: '15:30' });
   assert.equal(defaultLunchForStart('12:00'), null);
   assert.deepEqual(attendanceBreakDrafts(shift.breaks), { lunch: { startTime: '', endTime: '', skipped: false } });
+});
+
+test('selecionar uma escala preenche entrada e saída vazias sem sobrescrever horários digitados', () => {
+  assert.deepEqual(attendanceDraftForShift({ entryTime: '', exitTime: '' }, shift), {
+    entryTime: '08:30',
+    exitTime: '18:00',
+    shiftTemplateId: '1',
+  });
+  assert.deepEqual(attendanceDraftForShift({ entryTime: '08:42', exitTime: '18:10' }, shift), {
+    entryTime: '08:42',
+    exitTime: '18:10',
+    shiftTemplateId: '1',
+  });
 });
 
 test('preencher horários previstos exige chamada explícita e não substitui marcações já informadas', () => {
