@@ -35,11 +35,12 @@ test('trocar de escala antes de salvar substitui os horários previstos pelos da
   assert.deepEqual([trocado.shiftTemplateId, trocado.entryTime, trocado.exitTime, trocado.breaks], ['3', '12:00', '20:00', {}]);
 });
 
-test('dia com ponto salvo mantém o que foi gravado ao trocar de escala (não preenche campos apagados)', () => {
+test('trocar de escala com ponto salvo preenche entrada, saída e almoço previstos da nova escala', () => {
   const salvo = { shiftTemplateId: '1', entryTime: '08:30', exitTime: '', breaks: { lunch: { startTime: '12:30', endTime: '14:00', skipped: false } } };
   const e2 = { id: 2, startTime: '10:00', endTime: '19:30', breaks: e1.breaks };
-  const draft = draftAfterShiftChange(salvo, e2, { hasSavedMark: true, savedBreaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:00' }] });
-  assert.deepEqual([draft.shiftTemplateId, draft.entryTime, draft.exitTime, draft.scheduledFill], ['2', '08:30', '', undefined]);
+  const draft = draftAfterShiftChange(salvo, e2);
+  assert.deepEqual([draft.shiftTemplateId, draft.entryTime, draft.exitTime, draft.scheduledFill], ['2', '10:00', '19:30', true]);
+  assert.deepEqual(draft.breaks.lunch, { startTime: '14:00', endTime: '15:30', skipped: false });
 });
 
 test('rascunho já digitado (cache) não é sobrescrito pelos horários previstos ao reabrir o dia', () => {

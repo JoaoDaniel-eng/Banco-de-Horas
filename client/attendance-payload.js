@@ -35,12 +35,9 @@ export function attendanceDraftFromRecord(row, templates = [], cached = {}) {
   };
 }
 
-// Ao escolher/trocar a escala: dia sem ponto salvo recebe os horários previstos da nova escala;
-// dia com ponto salvo ou rascunho digitado mantém o que já está lá.
-export function draftAfterShiftChange(previous = {}, shift, { hasSavedMark = false, savedBreaks = [] } = {}) {
-  const base = { ...previous, shiftTemplateId: String(shift.id) };
-  if (hasSavedMark) return { ...base, breaks: attendanceBreakDrafts(shift.breaks || [], savedBreaks, previous.breaks || {}) };
-  return { ...base, ...scheduledDraft(shift), scheduledFill: true };
+// Toda troca de escala repõe entrada, saída e intervalos previstos da escala escolhida.
+export function draftAfterShiftChange(previous = {}, shift) {
+  return { ...previous, shiftTemplateId: String(shift.id), ...scheduledDraft(shift), scheduledFill: true };
 }
 
 // Horários previstos pela escala (entrada, saída e almoço padrão).

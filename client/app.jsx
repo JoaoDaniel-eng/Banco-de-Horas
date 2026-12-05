@@ -284,8 +284,7 @@ function Attendance({ notify, setRefresh }) {
     if (!shift) return;
     const previous = draftsRef.current[row.analyst_id] || {};
     const hasPendingMark = Boolean(readCachedDrafts(dateRef.current)[row.analyst_id]);
-    const hasSavedMark = Boolean(row.attendance_id || hasPendingMark);
-    const nextDraft = draftAfterShiftChange(previous, shift, { hasSavedMark, savedBreaks: row.breaks || [] });
+    const nextDraft = draftAfterShiftChange(previous, shift);
     const next = { ...draftsRef.current, [row.analyst_id]: nextDraft };
     draftsRef.current = next; setDrafts(next);
     setSaveStates((current) => { const updated = { ...current }; delete updated[row.analyst_id]; return updated; });
