@@ -8,10 +8,10 @@ const shifts = {
   3: { startTime: '12:00', endTime: '20:00', breaks: [] },
 };
 
-test('Escala 1: 08:30–18:00 com almoço 12:30–14:00 resulta em 8h e saldo zero', () => {
+test('Escala 1: 08:30–18:00 com almoço e café fixo resulta em 7h30 e saldo zero', () => {
   const result = calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:00' }] });
-  assert.equal(result.minutesWorked, 480);
-  assert.equal(result.plannedMinutes, 480);
+  assert.equal(result.minutesWorked, 450);
+  assert.equal(result.plannedMinutes, 450);
   assert.equal(result.dailyBalanceMinutes, 0);
 });
 
@@ -27,10 +27,10 @@ test('almoço reduzido em 5 min soma ao saldo uma única vez', () => {
   assert.equal(result.components.reduce((sum, item) => sum + item.minutes, 0), 5);
 });
 
-test('Escala 3 não tem almoço nem pausas e resulta em 8h líquidas', () => {
+test('Escala 3 desconta o café fixo, sem criar marcação visível', () => {
   const result = calculateAttendance({ entryTime: '12:00', exitTime: '20:00', shift: shifts[3], breaks: [] });
-  assert.equal(result.minutesWorked, 480);
-  assert.equal(result.plannedMinutes, 480);
+  assert.equal(result.minutesWorked, 450);
+  assert.equal(result.plannedMinutes, 450);
   assert.equal(result.dailyBalanceMinutes, 0);
 });
 

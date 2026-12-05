@@ -27,6 +27,8 @@ export function formatDaysAndHours(value, dayMinutes = 450) {
 
 export function calculateAttendance({ entryTime, exitTime, shift, breaks, rules = {} }) {
   if (!shift || !Array.isArray(shift.breaks) || !Array.isArray(breaks)) throw new Error('Escala e intervalos são necessários para calcular o ponto.');
+  const coffeeBreakMinutes = rules.coffeeBreakMinutes ?? 30;
+  if (!Number.isInteger(coffeeBreakMinutes) || coffeeBreakMinutes < 0 || coffeeBreakMinutes > 240) throw new Error('A pausa fixa de café deve estar entre 0 e 240 minutos.');
   const start = toMinutes(shift.startTime);
   const end = toMinutes(shift.endTime);
   if (end <= start) throw new Error('Escalas noturnas não estão configuradas.');
@@ -66,8 +68,8 @@ export function calculateAttendance({ entryTime, exitTime, shift, breaks, rules 
     if (actualIntervals[i][0] < actualIntervals[i - 1][1]) throw new Error('Os intervalos não podem se sobrepor.');
   }
   const intervalMinutes = actualIntervals.reduce((sum, [out, back]) => sum + back - out, 0);
-  const minutesWorked = exit - entry - intervalMinutes;
-  const plannedMinutes = end - start - plannedBreaks.reduce((sum, item) => sum + item.plannedMinutes, 0);
+  const minutesWorked = exit - entry - intervalMinutes - coffeeBreakMinutes;
+  const plannedMinutes = end - start - plannedBreaks.reduce((sum, item) => sum + item.plannedMinutes, 0) - coffeeBreakMinutes;
   if (plannedMinutes < 0 || minutesWorked < 0) throw new Error('A duração efetiva ou prevista não pode ser negativa.');
   const late = Math.max(0, entry - start);
   const earlyStart = Math.max(0, start - entry);
