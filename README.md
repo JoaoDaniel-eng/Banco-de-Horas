@@ -14,10 +14,10 @@ Node.js 22+, npm 10.9.9 e PostgreSQL/Neon. O projeto mantém migrations SQL em `
 
 Sem Neon/DATABASE_URL o Preview abre a interface de login, mas a API de persistência retorna `503 database_not_configured`; não há contas ou saldos de demonstração. Login é habilitado apenas quando usuário, hash e DB são configurados.
 
-## Render + Neon
-Use o Blueprint `render.yaml`, configure as mesmas variáveis secretas no Web Service e no Cron Job; `DATABASE_URL` deve ser a string TLS do Neon. O Render executa `npm ci && npm run build`, `npm start` e verifica `/api/health`. Antes de disponibilizar o serviço, execute `npm run db:migrate` uma vez contra o Neon selecionado. Rotacione `SESSION_SECRET` apenas conforme plano de invalidação de sessões.
+## Render Free + Neon
+O `render.yaml` define somente um Web Service Docker no plano Free; não cria Cron Job nem serviços pagos. O Render Free suspende o serviço após 15 minutos sem tráfego, pode levar cerca de um minuto para reativar e não é recomendado pelo Render para produção. O filesystem é efêmero, portanto PostgreSQL/Neon externo é obrigatório para dados persistentes. Configure `DATABASE_URL` TLS, `ADMIN_USERNAME` e `ADMIN_PASSWORD_HASH` como variáveis secretas do serviço. O Render gera `SESSION_SECRET`. Execute `npm run db:migrate` de forma controlada contra o Neon antes do primeiro login.
 
-O Cron está programado para 06:15 UTC (03:15 em São Paulo; confirmar timezone/limites do plano Render) e exige `pg_dump` compatível disponível no ambiente, mais bucket S3-compatível privado com lifecycle/retention. O job deve falhar claramente se esses requisitos faltarem. Nenhum backup deve ser considerado funcional até validar arquivo, upload privado, download e restauração em banco isolado.
+O plano gratuito não agenda backups pelo Render. `npm run backup` permanece disponível para configuração futura, mas só pode ser considerado funcional após configurar execução agendada externa, armazenamento S3 privado e testar geração e restauração.
 
 ## Restauração
 Consultar `docs/backups.md`. Nunca restaurar sobre o banco operacional sem aprovação e janela definida. Recomendado restaurar primeiro para uma base Neon temporária e validar esquema e contagens.

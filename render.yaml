@@ -2,7 +2,7 @@ services:
   - type: web
     name: time-control
     runtime: docker
-    plan: starter
+    plan: free
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /api/health
@@ -23,46 +23,3 @@ services:
         value: "true"
       - key: APP_TIMEZONE
         value: America/Sao_Paulo
-      - key: BACKUP_S3_ENDPOINT
-        sync: false
-      - key: BACKUP_S3_REGION
-        value: us-east-1
-      - key: BACKUP_S3_BUCKET
-        sync: false
-      - key: BACKUP_S3_ACCESS_KEY_ID
-        sync: false
-      - key: BACKUP_S3_SECRET_ACCESS_KEY
-        sync: false
-      - key: BACKUP_ENCRYPTION_KEY
-        sync: false
-      - key: BACKUP_RETENTION_DAYS
-        value: "30"
-  - type: cron
-    name: time-control-daily-backup
-    runtime: docker
-    plan: starter
-    schedule: "15 6 * * *"
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    dockerCommand: npm run backup
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: DATABASE_URL
-        sync: false
-      - key: DATABASE_SSL
-        value: "true"
-      - key: BACKUP_S3_ENDPOINT
-        sync: false
-      - key: BACKUP_S3_REGION
-        value: us-east-1
-      - key: BACKUP_S3_BUCKET
-        sync: false
-      - key: BACKUP_S3_ACCESS_KEY_ID
-        sync: false
-      - key: BACKUP_S3_SECRET_ACCESS_KEY
-        sync: false
-      - key: BACKUP_ENCRYPTION_KEY
-        sync: false
-      - key: BACKUP_RETENTION_DAYS
-        value: "30"
