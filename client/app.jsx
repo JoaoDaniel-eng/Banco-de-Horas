@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, ArrowDown, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Download, FileSpreadsheet, FileText, Home, LogOut, Menu, Moon, Palette, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, Sun, Users, Wallet, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { attendanceBreakPayload } from './attendance-payload.js';
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const monthNow = () => today().slice(0, 7);
@@ -157,20 +158,29 @@ function BreakSkipControls({ rows, drafts, setDrafts }) {
 }
 
 function Attendance({ notify }) {
-  const [date, setDate] = useState(today()); const [rows, setRows] = useState([]); const [shifts, setShifts] = useState([]); const [drafts, setDrafts] = useState({}); const [busyId, setBusyId] = useState(''); const [error, setError] = useState('');
+  const [date, setDate] = useState(today()); const [rows, setRows] = useState([]); const [shifts, setShifts] = useState([]); const [drafts, setDrafts] = useState({}); const [busyId, setBusyId] = useState(''); const [error, setError] = useState(''); const [loadedDate, setLoadedDate] = useState('');
+  const draftStorageKey = `time-control-attendance-drafts:${date}`;
   const load = useCallback(async () => {
     setError('');
     try {
       const [data, templates] = await Promise.all([api(`/attendance?date=${date}`), api('/shifts')]);
       setRows(data); setShifts(templates);
+      let savedDrafts = {};
+      try { savedDrafts = JSON.parse(sessionStorage.getItem(draftStorageKey) || '{}'); } catch { savedDrafts = {}; }
       setDrafts(Object.fromEntries(data.map((row) => {
         const templateId = row.shift_template_id ?? row.shift_snapshot?.id ?? '';
         const shift = templates.find((item) => String(item.id) === String(templateId)) || row.shift_snapshot;
-        return [row.analyst_id, { shiftTemplateId: templateId ? String(templateId) : '', entryTime: clock(row.entry_time), exitTime: clock(row.exit_time), breaks: Object.fromEntries((shift?.breaks || []).map((plan) => { const marked = (row.breaks || []).find((item) => item.key === plan.key) || {}; return [plan.key, { startTime: clock(marked.startTime), endTime: clock(marked.endTime), skipped: Boolean(marked.skipped) }]; })) }];
+        const persisted = { shiftTemplateId: templateId ? String(templateId) : '', entryTime: clock(row.entry_time), exitTime: clock(row.exit_time), breaks: Object.fromEntries((shift?.breaks || []).map((plan) => { const marked = (row.breaks || []).find((item) => item.key === plan.key) || {}; return [plan.key, { startTime: clock(marked.startTime), endTime: clock(marked.endTime), skipped: Boolean(marked.skipped) }]; })) };
+        return [row.analyst_id, savedDrafts[row.analyst_id] ? { ...persisted, ...savedDrafts[row.analyst_id] } : persisted];
       })));
+      setLoadedDate(date);
     } catch (e) { setError(e.message); }
   }, [date]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (loadedDate !== date) return;
+    try { sessionStorage.setItem(draftStorageKey, JSON.stringify(drafts)); } catch { /* O armazenamento de sessão pode estar indisponível. */ }
+  }, [drafts, date, draftStorageKey, loadedDate]);
   const displayRows = rows.map((row) => { const selected = shifts.find((item) => String(item.id) === String(drafts[row.analyst_id]?.shiftTemplateId)); return { ...row, shift_snapshot: selected || row.shift_snapshot }; });
   function change(id, key, value, breakKey, field) { setDrafts((previous) => { const next = { ...previous, [id]: { ...previous[id], breaks: { ...previous[id].breaks } } }; if (breakKey) next[id].breaks[breakKey] = { ...next[id].breaks[breakKey], [field]: value }; else next[id][key] = value; return next; }); }
   function chooseShift(row, value) {
@@ -182,8 +192,9 @@ function Attendance({ notify }) {
     const shift = shifts.find((item) => String(item.id) === draft.shiftTemplateId) || row.shift_snapshot;
     setBusyId(row.analyst_id);
     try {
-      const breaks = (shift?.breaks || []).map((item) => ({ key: item.key, ...draft.breaks[item.key] }));
+      const breaks = attendanceBreakPayload(shift?.breaks || [], draft.breaks);
       const result = await api(`/attendance/${row.analyst_id}/${date}`, { method: 'PUT', csrf: window.__tcCsrf, headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { shiftTemplateId: Number(draft.shiftTemplateId), entryTime: draft.entryTime || null, exitTime: draft.exitTime || null, breaks } });
+      try { const savedDrafts = JSON.parse(sessionStorage.getItem(draftStorageKey) || '{}'); delete savedDrafts[row.analyst_id]; sessionStorage.setItem(draftStorageKey, JSON.stringify(savedDrafts)); } catch { /* A gravação no servidor já foi concluída. */ }
       notify(result.status === 'complete' ? `Registro salvo. Saldo do dia: ${minutesLabel(result.daily_balance_minutes)}.` : 'Marcações salvas como pendentes; ainda não alteraram o banco de horas.'); await load();
     } catch (e) { notify(e.message); } finally { setBusyId(''); }
   }
