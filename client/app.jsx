@@ -147,8 +147,8 @@ function Analysts({ notify, refresh, setRefresh }) {
 
 function TimeHintInput({ value, hint, disabled, ariaLabel, onChange }) {
   return <span className="time-hint-input">
-    <input type="time" className="input table-input" disabled={disabled} value={value || ''} aria-label={ariaLabel} onChange={onChange} />
-    {!value && hint && <span className="time-hint-input__text" aria-hidden="true">{hint}</span>}
+    <input type="time" className={`input table-input ${!value && hint ? 'time-hint-input__field--hint' : ''}`} disabled={disabled} value={value || ''} aria-label={ariaLabel} onChange={onChange} />
+    {!value && hint && <span className="time-hint-input__text" aria-hidden="true">previsto {hint}</span>}
   </span>;
 }
 
