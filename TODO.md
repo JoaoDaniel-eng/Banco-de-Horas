@@ -15,9 +15,9 @@
 
 ## Escalas e calendário — pendente
 - [ ] Criar três modelos atribuíveis a qualquer analista, não vinculados permanentemente a funcionários e editáveis nas configurações.
-- [ ] Escala 1: entrada 08h00, saída 18h00; café 15 min, almoço 1h30 e café 15 min.
-- [ ] Escala 2: entrada 10h00, saída 19h30; café 15 min, almoço 1h30 e café 15 min.
-- [ ] Escala 3: entrada 12h00, saída 20h00; café 15 min, sem almoço e café 15 min.
+- [x] Escala 1: entrada 08h30, saída 18h00; almoço predefinido 12h30–14h00 (1h30), sem cafés.
+- [x] Escala 2: entrada 10h00, saída 19h30; almoço predefinido 14h00–15h30 (1h30), sem cafés.
+- [x] Escala 3: entrada 12h00, saída 20h00; sem almoço e sem cafés.
 - [ ] Intervalos sem horários rígidos; gerente registra saídas e retornos reais.
 - [ ] Criar calendário mensal interativo para visualizar os quatro analistas, navegar meses, consultar escala diária, alterar individualmente escala por dia, identificar folga/sem expediente, diferenciar escalas e consultar horários previstos.
 - [ ] Ao clicar em um dia, abrir janela para selecionar/alterar a escala daquele analista; não permitir seleção de vários dias.
@@ -25,10 +25,10 @@
 
 ## Controle de ponto e cálculos — pendente
 - [ ] Criar uma tela de controle de ponto com tabela única dos quatro analistas, edição direta e seleção de data; permitir registro, correção, consulta de registros anteriores, visualização de pendências e salvamento posterior da saída real.
-- [ ] Colunas: analista, escala, entrada, saída/retorno do café da manhã, saída/retorno do almoço, saída/retorno do café da tarde, saída definitiva, total trabalhado, horas extras e saldo diário.
-- [ ] Horários em HH:MM; campos de almoço ocultos/desabilitados na escala 3; cálculos automáticos após alterações.
+- [x] Colunas: analista, escala, entrada, saída/retorno do almoço, saída definitiva, total trabalhado e saldo diário.
+- [x] Horários em HH:MM; almoço predefinido nas escalas 1 e 2 e desabilitado na escala 3; cálculo automático ao salvar.
 - [ ] Centralizar os cálculos no backend; usar minutos inteiros e fuso America/Sao_Paulo.
-- [ ] Registrar duração efetiva dos intervalos; créditos de cafés: 15 minutos previstos menos duração real, para ambos; almoço: crédito possível pela diferença entre 90 minutos previstos e duração realizada.
+- [x] Registrar somente o almoço nas escalas 1 e 2; a diferença entre 90 minutos previstos e duração realizada integra o cálculo do saldo. Pausas de café removidas das escalas e da tela.
 - [ ] Descontar minutos de atraso após entrada prevista; gerar crédito pelo tempo efetivamente trabalhado após 18h00/19h30/20h00 conforme escala.
 - [ ] Não contar o mesmo período duas vezes, nem gerar crédito duplicado por intervalo reduzido somado ao trabalho após o fim previsto.
 - [ ] Separar previsto, efetivo, tempo trabalhado, tempo de intervalo, créditos e débitos.

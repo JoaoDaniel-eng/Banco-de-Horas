@@ -13,3 +13,25 @@ test('omite horários vazios das pausas para passar a validação HH:mm do servi
   ]);
   assert.equal(JSON.stringify(result).includes('"startTime":""'), false);
 });
+
+test('predefine o almoço conforme entrada e ignora pausas de café antigas', async () => {
+  const { attendanceBreakDrafts, defaultLunchForStart } = await import('../client/attendance-payload.js');
+  const plans = [{ key: 'lunch' }];
+  assert.deepEqual(defaultLunchForStart('08:30'), { startTime: '12:30', endTime: '14:00' });
+  assert.deepEqual(defaultLunchForStart('10:00'), { startTime: '14:00', endTime: '15:30' });
+  assert.equal(defaultLunchForStart('12:00'), null);
+  assert.deepEqual(attendanceBreakDrafts(plans, [
+    { key: 'morning', startTime: '10:00', endTime: '10:15' },
+  ], {}, '08:30'), { lunch: { startTime: '12:30', endTime: '14:00', skipped: false } });
+  assert.deepEqual(attendanceBreakDrafts([], [], {}, '12:00'), {});
+});
+
+test('preserva valores salvos ou rascunhos editados em vez do almoço padrão', async () => {
+  const { attendanceBreakDrafts } = await import('../client/attendance-payload.js');
+  assert.deepEqual(attendanceBreakDrafts([{ key: 'lunch' }], [{ key: 'lunch', startTime: '13:00:00', endTime: '14:30:00' }], {}, '10:00'), {
+    lunch: { startTime: '13:00', endTime: '14:30', skipped: false },
+  });
+  assert.deepEqual(attendanceBreakDrafts([{ key: 'lunch' }], [], { lunch: { startTime: '', endTime: '' } }, '10:00'), {
+    lunch: { startTime: '', endTime: '', skipped: false },
+  });
+});

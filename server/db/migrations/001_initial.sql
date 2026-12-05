@@ -17,9 +17,9 @@ CREATE TABLE IF NOT EXISTS shift_templates (
 );
 
 INSERT INTO shift_templates (slug,name,start_time,end_time,breaks) VALUES
-('escala-1','Escala 1','08:00','18:00','[{"key":"morning","label":"Café da manhã","plannedMinutes":15},{"key":"lunch","label":"Almoço","plannedMinutes":90},{"key":"afternoon","label":"Café da tarde","plannedMinutes":15}]'::jsonb),
-('escala-2','Escala 2','10:00','19:30','[{"key":"morning","label":"Café da manhã","plannedMinutes":15},{"key":"lunch","label":"Almoço","plannedMinutes":90},{"key":"afternoon","label":"Café da tarde","plannedMinutes":15}]'::jsonb),
-('escala-3','Escala 3','12:00','20:00','[{"key":"morning","label":"Café da manhã","plannedMinutes":15},{"key":"afternoon","label":"Café da tarde","plannedMinutes":15}]'::jsonb)
+('escala-1','Escala 1','08:30','18:00','[{"key":"lunch","label":"Almoço","plannedMinutes":90}]'::jsonb),
+('escala-2','Escala 2','10:00','19:30','[{"key":"lunch","label":"Almoço","plannedMinutes":90}]'::jsonb),
+('escala-3','Escala 3','12:00','20:00','[]'::jsonb)
 ON CONFLICT (slug) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS work_schedules (
