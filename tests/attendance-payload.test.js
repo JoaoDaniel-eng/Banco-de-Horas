@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attendanceBreakPayload, attendanceDraftFromRecord } from '../client/attendance-payload.js';
+import { attendanceBreakPayload, attendanceDraftFromRecord, fillMissingAttendanceTimes } from '../client/attendance-payload.js';
 
 test('omite horários vazios das pausas para passar a validação HH:mm do servidor', () => {
   const result = attendanceBreakPayload(
@@ -67,5 +67,12 @@ test('uma escala ainda sem marcação mostra os horários previstos como ponto d
     entryTime: '08:30',
     exitTime: '18:00',
     breaks: { lunch: { startTime: '12:30', endTime: '14:00', skipped: false } },
+  });
+});
+
+test('selecionar uma escala preenche horários vazios sem substituir marcações informadas', () => {
+  assert.deepEqual(fillMissingAttendanceTimes({ entryTime: '', exitTime: '18:10' }, { startTime: '08:30', endTime: '18:00' }), {
+    entryTime: '08:30',
+    exitTime: '18:10',
   });
 });

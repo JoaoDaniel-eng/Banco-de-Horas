@@ -6,6 +6,13 @@ export function defaultLunchForStart(startTime) {
 
 const timeValue = (value) => value ? String(value).slice(0, 5) : '';
 
+export function fillMissingAttendanceTimes(draft = {}, shift = {}) {
+  return {
+    entryTime: draft.entryTime || shift.startTime || '',
+    exitTime: draft.exitTime || shift.endTime || '',
+  };
+}
+
 export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts = {}, startTime) {
   const defaults = defaultLunchForStart(startTime);
   return Object.fromEntries(plans.map((plan) => {

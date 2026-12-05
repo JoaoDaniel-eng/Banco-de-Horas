@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from './db/pool.js';
 import { calculateAttendance, formatDaysAndHours } from './services/calculation.js';
-import { appendMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
+import { appendMovement, attendanceContributionSinceLastReset, balanceResetMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
 import { attendanceLedgerChanges } from './services/attendance-ledger.js';
 
 export const api = Router();
@@ -162,8 +162,8 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
       RETURNING id,analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision,updated_at`,
     [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(body.data.breaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes]);
     const attendanceId = saved.rows[0].id;
-    const prior = await client.query('SELECT COALESCE(SUM(amount_minutes),0)::int AS contribution_minutes FROM bank_transactions WHERE source_attendance_id=$1', [attendanceId]);
-    const changes = attendanceLedgerChanges(Number(prior.rows[0].contribution_minutes), calculated, path.data.date);
+    const priorContribution = await attendanceContributionSinceLastReset(client, path.data.analystId, attendanceId);
+    const changes = attendanceLedgerChanges(priorContribution, calculated, path.data.date);
     let index = 0;
     for (const movement of changes) {
       await appendMovement(client, { analystId: path.data.analystId, date: path.data.date, type: movement.type, minutes: movement.minutes, reason: movement.reason, attendanceId, idempotencyKey: `${idempotency.data}:${index++}` });
@@ -188,6 +188,33 @@ api.get('/bank', async (req, res) => {
   ]);
   const dayMinutes = Number(dayConfig.rows[0]?.day_minutes || 450);
   res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes), creditsMinutes: rows[0].credits_minutes, debitsMinutes: rows[0].debits_minutes, history: history.rows });
+});
+
+api.post('/bank/:analystId/reset', async (req, res) => {
+  const path = uuid.safeParse(req.params.analystId);
+  const body = z.object({ date: dateText }).safeParse(req.body);
+  const key = uuid.safeParse(req.get('Idempotency-Key'));
+  if (!path.success || !body.success || !checkDate(body.data.date) || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Identificador, data e chave da operação são necessários para zerar o saldo.' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await lockAnalyst(client, path.data);
+    const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
+    if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
+    const duplicate = await client.query('SELECT id,analyst_id,movement_type,occurred_on,amount_minutes,balance_after,reason FROM bank_transactions WHERE idempotency_key=$1', [key.data]);
+    if (duplicate.rows.length) {
+      const prior = duplicate.rows[0];
+      if (prior.analyst_id !== path.data || prior.movement_type !== 'manual_adjustment' || prior.reason !== 'Zeragem do saldo solicitada pelo gerente.' || String(prior.occurred_on).slice(0, 10) !== body.data.date) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'idempotency_conflict', message: 'Esta chave já foi usada em outra operação.' }); }
+      await client.query('COMMIT');
+      return res.json({ duplicate: true, movement: prior, balanceMinutes: prior.balance_after });
+    }
+    const balance = await currentBalance(client, path.data);
+    const movement = balanceResetMovement(balance, body.data.date);
+    if (!movement) { await client.query('COMMIT'); return res.json({ noop: true, balanceMinutes: 0 }); }
+    const saved = await appendMovement(client, { analystId: path.data, ...movement, idempotencyKey: key.data });
+    await client.query('COMMIT');
+    res.status(201).json({ movement: saved, previousBalanceMinutes: balance, balanceMinutes: saved.balance_after });
+  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 });
 
 api.post('/bank/:analystId/adjustments', async (req, res) => {
