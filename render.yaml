@@ -21,5 +21,3 @@ services:
         value: "true"
       - key: DATABASE_SSL
         value: "true"
-      - key: APP_TIMEZONE
-        value: America/Sao_Paulo

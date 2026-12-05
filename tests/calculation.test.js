@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateAttendance, formatDaysAndHours, formatMinutes } from '../server/services/calculation.js';
+import { calculateAttendance, formatDaysAndHours, formatMinutes, ValidationError } from '../server/services/calculation.js';
 
 const shifts = {
   1: { startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] },
@@ -40,6 +40,13 @@ test('almoço não informado mantém a marcação pendente e não altera o saldo
   assert.equal(result.dailyBalanceMinutes, null);
 });
 
+test('sem almoço conclui o dia e credita os 90 minutos previstos', () => {
+  const result = calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', skipped: true }] });
+  assert.equal(result.complete, true);
+  assert.equal(result.dailyBalanceMinutes, 90);
+  assert.ok(result.components.some((item) => item.type === 'break_credit' && item.minutes === 90));
+});
+
 test('almoço acima do previsto gera débito líquido sem duplicidade', () => {
   const result = calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:05' }] });
   assert.equal(result.dailyBalanceMinutes, -5);
@@ -56,4 +63,15 @@ test('converte 17 horas em 2 dias e 2 horas e preserva saldo negativo', () => {
   assert.equal(formatDaysAndHours(-1020), '-2 dias e 2 horas');
   assert.equal(formatDaysAndHours(1350), '3 dias');
   assert.equal(formatMinutes(-75), '-1h15');
+});
+
+test('marcações inválidas lançam ValidationError 422 com mensagem útil', () => {
+  assert.throws(
+    () => calculateAttendance({ entryTime: '09:00', exitTime: '09:00', shift: shifts[1], breaks: [{ key: 'lunch', skipped: true }] }),
+    (error) => error instanceof ValidationError && error.status === 422 && error.code === 'validation_error' && error.message === 'A saída definitiva deve ser posterior à entrada no mesmo dia.',
+  );
+  assert.throws(
+    () => calculateAttendance({ entryTime: '08:30', exitTime: '18:00', shift: shifts[1], breaks: [{ key: 'lunch', startTime: '12:30', endTime: '12:00' }] }),
+    (error) => error instanceof ValidationError && error.status === 422 && error.message === 'Almoço: retorno deve ser posterior à saída.',
+  );
 });

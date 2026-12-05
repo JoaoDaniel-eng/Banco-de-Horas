@@ -14,30 +14,19 @@ export function balanceResetMovement(balanceMinutes, date) {
   };
 }
 
-export async function attendanceContributionSinceLastReset(client, analystId, attendanceId) {
+export async function attendanceContributionTotal(client, analystId, attendanceId) {
   const { rows } = await client.query(
     `SELECT source.movement_type,source.amount_minutes
      FROM bank_transactions source
      WHERE source.analyst_id=$1 AND source.source_attendance_id=$2
-       AND source.created_at > COALESCE(
-         (SELECT MAX(reset.created_at) FROM bank_transactions reset
-          WHERE reset.analyst_id=$1 AND reset.movement_type='manual_adjustment'
-            AND reset.reason LIKE 'Zeragem do saldo%'),
-         '-infinity'::timestamptz
-       )
      ORDER BY source.created_at ASC,source.id ASC`,
     [analystId, attendanceId],
   );
   let contributionMinutes = 0;
   for (const row of rows) {
     const amount = Number(row.amount_minutes);
-    if (row.movement_type !== 'reversal') {
-      contributionMinutes += amount;
-      continue;
-    }
-    if (contributionMinutes && Math.sign(amount) !== Math.sign(contributionMinutes)) {
-      contributionMinutes += Math.sign(amount) * Math.min(Math.abs(amount), Math.abs(contributionMinutes));
-    }
+    if (!Number.isInteger(amount)) throw new Error('Movimentação do ponto contém minutos inválidos.');
+    contributionMinutes += amount;
   }
   return contributionMinutes;
 }

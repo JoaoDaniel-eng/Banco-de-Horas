@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attendanceContributionSinceLastReset, balanceResetMovement } from '../server/services/bank-ledger.js';
+import { attendanceContributionTotal, balanceResetMovement } from '../server/services/bank-ledger.js';
 
 test('saldo positivo é compensado por movimento negativo até zero', () => {
   assert.deepEqual(balanceResetMovement(120, '2026-12-05'), {
@@ -26,18 +26,27 @@ test('contribuições antigas de ponto são isoladas pelo último reset', async 
     queryText = sql;
     queryValues = values;
     return { rows: [
-      { movement_type: 'reversal', amount_minutes: -30 },
       { movement_type: 'credit', amount_minutes: 60 },
-      { movement_type: 'debit', amount_minutes: -10 },
-      { movement_type: 'reversal', amount_minutes: -50 },
-      { movement_type: 'debit', amount_minutes: -15 },
     ] };
   } };
-  assert.equal(await attendanceContributionSinceLastReset(client, 'analyst-id', 'attendance-id'), -15);
+  assert.equal(await attendanceContributionTotal(client, 'analyst-id', 'attendance-id'), 60);
   assert.deepEqual(queryValues, ['analyst-id', 'attendance-id']);
-  assert.match(queryText, /MAX\(reset\.created_at\)/);
-  assert.match(queryText, /reason LIKE 'Zeragem do saldo%'/);
+  assert.doesNotMatch(queryText, /MAX\(reset\.created_at\)/);
+  assert.doesNotMatch(queryText, /reason LIKE 'Zeragem do saldo%'/);
+  assert.match(queryText, /source_attendance_id=\$2/);
   assert.match(queryText, /ORDER BY source\.created_at ASC/);
+});
+
+test('contribuição do ponto preserva o histórico e permite calcular somente a diferença após zeragem', async () => {
+  const client = { query: async () => ({ rows: [
+    { movement_type: 'overtime', amount_minutes: 60 },
+  ] }) };
+  const priorContribution = await attendanceContributionTotal(client, 'analyst-id', 'attendance-id');
+  const reset = balanceResetMovement(60, '2026-12-05');
+  const newAttendanceContribution = 65;
+  assert.equal(priorContribution, 60);
+  assert.equal(reset.minutes, -60);
+  assert.equal(60 + reset.minutes - priorContribution + newAttendanceContribution, 5);
 });
 
 test('rejeita saldo fracionário e data malformada', () => {

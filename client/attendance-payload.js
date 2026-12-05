@@ -13,45 +13,62 @@ export function fillMissingAttendanceTimes(draft = {}, shift = {}) {
   };
 }
 
-export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts = {}, startTime) {
-  const defaults = defaultLunchForStart(startTime);
+export function fillPlannedAttendanceTimes(draft = {}, shift = {}) {
+  const defaults = defaultLunchForStart(shift.startTime);
+  const breaks = Object.fromEntries((shift.breaks || []).map((plan) => {
+    const current = draft.breaks?.[plan.key] || {};
+    if (plan.key !== 'lunch' || current.skipped) {
+      return [plan.key, { startTime: current.startTime || '', endTime: current.endTime || '', skipped: Boolean(current.skipped) }];
+    }
+    return [plan.key, {
+      startTime: current.startTime || defaults?.startTime || '',
+      endTime: current.endTime || defaults?.endTime || '',
+      skipped: false,
+    }];
+  }));
+  return { ...draft, ...fillMissingAttendanceTimes(draft, shift), breaks };
+}
+
+export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts = {}) {
   return Object.fromEntries(plans.map((plan) => {
     const savedMark = savedMarks.find((item) => item.key === plan.key);
     const saved = savedMark || {};
     const cached = cachedDrafts[plan.key] || {};
-    const startTimeValue = Object.prototype.hasOwnProperty.call(cached, 'startTime')
+    const skipped = Object.prototype.hasOwnProperty.call(cached, 'skipped')
+      ? Boolean(cached.skipped)
+      : Boolean(saved.skipped);
+    const startTime = skipped ? '' : Object.prototype.hasOwnProperty.call(cached, 'startTime')
       ? cached.startTime
-      : savedMark
-        ? timeValue(saved.startTime)
-        : (plan.key === 'lunch' ? defaults?.startTime : '') || '';
-    const endTimeValue = Object.prototype.hasOwnProperty.call(cached, 'endTime')
+      : savedMark ? timeValue(saved.startTime) : '';
+    const endTime = skipped ? '' : Object.prototype.hasOwnProperty.call(cached, 'endTime')
       ? cached.endTime
-      : savedMark
-        ? timeValue(saved.endTime)
-        : (plan.key === 'lunch' ? defaults?.endTime : '') || '';
-    return [plan.key, { startTime: startTimeValue, endTime: endTimeValue, skipped: saved.skipped || false }];
+      : savedMark ? timeValue(saved.endTime) : '';
+    return [plan.key, { startTime, endTime, skipped }];
   }));
 }
 
 export function attendanceDraftFromRecord(row, templates = [], cached = {}) {
   const templateId = cached.shiftTemplateId || row.shift_template_id || row.shift_snapshot?.id || '';
-  const shift = templates.find((item) => String(item.id) === String(templateId)) || row.shift_snapshot;
-  const hasSavedAttendance = Boolean(row.attendance_id);
+  const selectedTemplate = templates.find((item) => String(item.id) === String(templateId));
+  const shift = row.shift_snapshot && String(templateId) === String(row.shift_snapshot.id)
+    ? row.shift_snapshot
+    : selectedTemplate || row.shift_snapshot;
   return {
     shiftTemplateId: templateId ? String(templateId) : '',
     entryTime: Object.prototype.hasOwnProperty.call(cached, 'entryTime')
       ? cached.entryTime
-      : hasSavedAttendance ? timeValue(row.entry_time) : timeValue(row.entry_time) || shift?.startTime || '',
+      : timeValue(row.entry_time),
     exitTime: Object.prototype.hasOwnProperty.call(cached, 'exitTime')
       ? cached.exitTime
-      : hasSavedAttendance ? timeValue(row.exit_time) : timeValue(row.exit_time) || shift?.endTime || '',
-    breaks: attendanceBreakDrafts(shift?.breaks || [], row.breaks || [], cached.breaks || {}, shift?.startTime),
+      : timeValue(row.exit_time),
+    breaks: attendanceBreakDrafts(shift?.breaks || [], row.breaks || [], cached.breaks || {}),
   };
 }
 
 export function attendanceBreakPayload(shiftBreaks = [], draftBreaks = {}) {
   return shiftBreaks.map((plan) => {
     const marked = draftBreaks[plan.key] || {};
+    if (marked.skipped) return { key: plan.key, skipped: true };
     return {
       key: plan.key,
       ...(marked.startTime ? { startTime: marked.startTime } : {}),
@@ -59,4 +76,20 @@ export function attendanceBreakPayload(shiftBreaks = [], draftBreaks = {}) {
       skipped: false,
     };
   });
+}
+
+export function attendanceSavePayload(row, draft, shift, date) {
+  if (!row || !draft?.shiftTemplateId || !shift) return null;
+  const savedShiftId = row.shift_snapshot?.id ?? row.shift_template_id ?? null;
+  const changedShift = savedShiftId == null || String(savedShiftId) !== String(draft.shiftTemplateId);
+  return {
+    date,
+    analystId: row.analyst_id,
+    body: {
+      ...(changedShift ? { shiftTemplateId: Number(draft.shiftTemplateId), changeShift: true } : {}),
+      entryTime: draft.entryTime || null,
+      exitTime: draft.exitTime || null,
+      breaks: attendanceBreakPayload(shift.breaks || [], draft.breaks),
+    },
+  };
 }

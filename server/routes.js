@@ -2,8 +2,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from './db/pool.js';
 import { calculateAttendance, formatDaysAndHours } from './services/calculation.js';
-import { appendMovement, attendanceContributionSinceLastReset, balanceResetMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
+import { appendMovement, attendanceContributionTotal, balanceResetMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
 import { attendanceLedgerChanges } from './services/attendance-ledger.js';
+import { resolveAttendanceShift } from './services/attendance-shift.js';
+import { summarizeCurrentAttendance } from './services/dashboard-summary.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -106,25 +108,25 @@ api.put('/schedule', async (req, res) => {
       RETURNING analyst_id,work_date,shift_template_id,shift_snapshot,is_day_off`, [body.data.analystId, body.data.date, body.data.shiftTemplateId, snapshot ? JSON.stringify(snapshot) : null, body.data.isDayOff]);
     await client.query('COMMIT');
     res.json(saved.rows[0]);
-  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
 });
 
 api.get('/attendance', async (req, res) => {
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.date);
   if (!date.success || !checkDate(date.data)) return res.status(400).json({ error: 'validation_error', message: 'Informe uma data válida.' });
-  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,COALESCE(s.shift_template_id,(at.shift_snapshot->>'id')::int) AS shift_template_id,COALESCE(s.shift_snapshot,at.shift_snapshot) AS shift_snapshot,s.is_day_off,at.id AS attendance_id,at.entry_time,at.exit_time,at.breaks,at.status,at.minutes_worked,at.daily_balance_minutes
+  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,COALESCE((at.shift_snapshot->>'id')::int,s.shift_template_id) AS shift_template_id,COALESCE(at.shift_snapshot,s.shift_snapshot) AS shift_snapshot,s.is_day_off,at.id AS attendance_id,at.entry_time,at.exit_time,at.breaks,at.status,at.minutes_worked,at.daily_balance_minutes
     FROM analysts a LEFT JOIN work_schedules s ON s.analyst_id=a.id AND s.work_date=$1::date LEFT JOIN attendance at ON at.analyst_id=a.id AND at.work_date=$1::date
     WHERE a.archived_at IS NULL ORDER BY a.created_at`, [date.data]);
   res.json(rows);
 });
 
-const attendanceBody = z.object({ shiftTemplateId: z.number().int().positive().optional(), entryTime: timeText, exitTime: timeText, breaks: z.array(z.object({ key: z.string().min(1).max(24), startTime: timeText.optional(), endTime: timeText.optional(), skipped: z.boolean().optional() })).max(4) });
+const attendanceBody = z.object({ shiftTemplateId: z.number().int().positive().optional(), changeShift: z.boolean().optional(), entryTime: timeText, exitTime: timeText, breaks: z.array(z.object({ key: z.string().min(1).max(24), startTime: timeText.optional(), endTime: timeText.optional(), skipped: z.boolean().optional() })).max(4) });
 
 api.put('/attendance/:analystId/:date', async (req, res) => {
   const path = z.object({ analystId: uuid, date: dateText }).safeParse(req.params);
   const body = attendanceBody.safeParse(req.body);
   const idempotency = z.string().uuid().safeParse(req.get('Idempotency-Key'));
-  if (!path.success || !checkDate(path.data.date) || !body.success || !idempotency.success) return res.status(400).json({ error: 'validation_error', message: 'Dados do ponto inválidos ou chave da operação ausente.' });
+  if (!path.success || !checkDate(path.data.date) || !body.success || !idempotency.success || (body.data.changeShift && body.data.shiftTemplateId === undefined)) return res.status(400).json({ error: 'validation_error', message: 'Dados do ponto inválidos ou chave da operação ausente.' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -132,37 +134,58 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     const duplicate = await client.query('SELECT 1 FROM bank_transactions WHERE idempotency_key LIKE $1 LIMIT 1', [`${idempotency.data}:%`]);
     if (duplicate.rows.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
     const existing = await client.query('SELECT * FROM attendance WHERE analyst_id=$1 AND work_date=$2::date FOR UPDATE', [path.data.analystId, path.data.date]);
-    let snapshot = existing.rows[0]?.shift_snapshot;
-    let selectedTemplateId = null;
-    if (body.data.shiftTemplateId !== undefined) {
+    const schedule = await client.query('SELECT shift_template_id,shift_snapshot,is_day_off FROM work_schedules WHERE analyst_id=$1 AND work_date=$2::date FOR UPDATE', [path.data.analystId, path.data.date]);
+    const assigned = schedule.rows[0] || {};
+    const oldSnapshot = existing.rows[0]?.shift_snapshot || null;
+    const currentShiftId = oldSnapshot?.id ?? assigned.shift_template_id ?? assigned.shift_snapshot?.id ?? null;
+    const explicitlyChanged = Boolean(body.data.changeShift) || (body.data.shiftTemplateId !== undefined && (currentShiftId === null || String(body.data.shiftTemplateId) !== String(currentShiftId)));
+    if (assigned.is_day_off && !explicitlyChanged) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'day_off', message: 'Esta data está marcada como folga. Troque a escala explicitamente antes de registrar o ponto.' });
+    }
+    let selectedTemplate = null;
+    if (explicitlyChanged) {
+      if (body.data.shiftTemplateId === undefined) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'validation_error', message: 'Selecione explicitamente uma escala para trocar o snapshot.' });
+      }
       const selected = await client.query('SELECT id,slug,name,start_time,end_time,breaks FROM shift_templates WHERE id=$1 AND active=true', [body.data.shiftTemplateId]);
       if (!selected.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Escala não encontrada ou inativa.' }); }
       const row = selected.rows[0];
-      snapshot = { id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks };
-      selectedTemplateId = row.id;
+      selectedTemplate = { id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks };
+    }
+    const resolution = resolveAttendanceShift({
+      attendanceSnapshot: oldSnapshot,
+      scheduleSnapshot: assigned.shift_snapshot || null,
+      scheduleShiftTemplateId: assigned.shift_template_id ?? null,
+      scheduleIsDayOff: Boolean(assigned.is_day_off),
+      requestedShiftTemplateId: explicitlyChanged ? body.data.shiftTemplateId : null,
+      changeShift: explicitlyChanged,
+      selectedTemplateSnapshot: selectedTemplate,
+    });
+    if (resolution.conflict) {
+      await client.query('ROLLBACK');
+      const dayOff = resolution.conflict === 'day_off';
+      return res.status(dayOff ? 409 : 409).json({ error: resolution.conflict, message: dayOff ? 'Esta data está marcada como folga. Troque a escala explicitamente antes de registrar o ponto.' : 'Selecione uma escala para esta pessoa e data.' });
+    }
+    const snapshot = resolution.snapshot;
+    const selectedTemplateId = resolution.shiftTemplateId;
+    if (resolution.changed) {
       await client.query(`INSERT INTO work_schedules(analyst_id,work_date,shift_template_id,shift_snapshot,is_day_off)
         VALUES($1,$2::date,$3,$4::jsonb,false) ON CONFLICT(analyst_id,work_date) DO UPDATE
         SET shift_template_id=EXCLUDED.shift_template_id,shift_snapshot=EXCLUDED.shift_snapshot,is_day_off=false`,
       [path.data.analystId, path.data.date, selectedTemplateId, JSON.stringify(snapshot)]);
-    } else if (!snapshot) {
-      const assigned = await client.query('SELECT shift_template_id,shift_snapshot,is_day_off FROM work_schedules WHERE analyst_id=$1 AND work_date=$2::date', [path.data.analystId, path.data.date]);
-      if (!assigned.rows.length || assigned.rows[0].is_day_off) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'schedule_required', message: 'Selecione uma escala para esta pessoa e data.' }); }
-      snapshot = assigned.rows[0].shift_snapshot;
-      selectedTemplateId = assigned.rows[0].shift_template_id;
-    } else {
-      const assigned = await client.query('SELECT shift_template_id FROM work_schedules WHERE analyst_id=$1 AND work_date=$2::date', [path.data.analystId, path.data.date]);
-      selectedTemplateId = assigned.rows[0]?.shift_template_id ?? snapshot.id ?? null;
     }
     const rulesQuery = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
     const rules = rulesQuery.rows[0]?.value || {};
     const calculated = calculateAttendance({ entryTime: body.data.entryTime, exitTime: body.data.exitTime, shift: snapshot, breaks: body.data.breaks, rules });
     const saved = await client.query(`INSERT INTO attendance(analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision)
       VALUES($1,$2::date,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,1)
-      ON CONFLICT(analyst_id,work_date) DO UPDATE SET entry_time=EXCLUDED.entry_time,exit_time=EXCLUDED.exit_time,breaks=EXCLUDED.breaks,status=EXCLUDED.status,minutes_worked=EXCLUDED.minutes_worked,daily_balance_minutes=EXCLUDED.daily_balance_minutes,revision=attendance.revision+1,updated_at=now()
+      ON CONFLICT(analyst_id,work_date) DO UPDATE SET shift_snapshot=EXCLUDED.shift_snapshot,entry_time=EXCLUDED.entry_time,exit_time=EXCLUDED.exit_time,breaks=EXCLUDED.breaks,status=EXCLUDED.status,minutes_worked=EXCLUDED.minutes_worked,daily_balance_minutes=EXCLUDED.daily_balance_minutes,revision=attendance.revision+1,updated_at=now()
       RETURNING id,analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision,updated_at`,
     [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(body.data.breaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes]);
     const attendanceId = saved.rows[0].id;
-    const priorContribution = await attendanceContributionSinceLastReset(client, path.data.analystId, attendanceId);
+    const priorContribution = await attendanceContributionTotal(client, path.data.analystId, attendanceId);
     const changes = attendanceLedgerChanges(priorContribution, calculated, path.data.date);
     let index = 0;
     for (const movement of changes) {
@@ -170,8 +193,19 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     }
     const balance = await currentBalance(client, path.data.analystId);
     await client.query('COMMIT');
-    res.json({ ...saved.rows[0], shift_template_id: selectedTemplateId, calculation: calculated, balanceMinutes: balance });
-  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    res.json({ ...saved.rows[0], shift_template_id: selectedTemplateId, shiftChanged: resolution.changed, calculation: calculated, balanceMinutes: balance });
+  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
+});
+
+api.get('/dashboard/summary', async (req, res) => {
+  const month = z.string().regex(/^\d{4}-\d{2}$/).safeParse(req.query.month);
+  if (!month.success) return res.status(400).json({ error: 'validation_error', message: 'Informe mês no formato AAAA-MM.' });
+  const from = `${month.data}-01`;
+  const [records, settings] = await Promise.all([
+    pool.query(`SELECT shift_snapshot,entry_time,exit_time,breaks,status FROM attendance WHERE work_date >= $1::date AND work_date < ($1::date + interval '1 month') AND status='complete'`, [from]),
+    pool.query("SELECT value FROM app_settings WHERE key='calculation_rules'"),
+  ]);
+  res.json(summarizeCurrentAttendance(records.rows, settings.rows[0]?.value || {}));
 });
 
 api.get('/bank', async (req, res) => {
@@ -187,7 +221,7 @@ api.get('/bank', async (req, res) => {
     pool.query("SELECT value->>'dayMinutes' AS day_minutes FROM app_settings WHERE key='calculation_rules'"),
   ]);
   const dayMinutes = Number(dayConfig.rows[0]?.day_minutes || 450);
-  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes), creditsMinutes: rows[0].credits_minutes, debitsMinutes: rows[0].debits_minutes, history: history.rows });
+  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes), dayMinutes, creditsMinutes: rows[0].credits_minutes, debitsMinutes: rows[0].debits_minutes, history: history.rows });
 });
 
 api.post('/bank/:analystId/reset', async (req, res) => {
@@ -214,7 +248,7 @@ api.post('/bank/:analystId/reset', async (req, res) => {
     const saved = await appendMovement(client, { analystId: path.data, ...movement, idempotencyKey: key.data });
     await client.query('COMMIT');
     res.status(201).json({ movement: saved, previousBalanceMinutes: balance, balanceMinutes: saved.balance_after });
-  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
 });
 
 api.post('/bank/:analystId/adjustments', async (req, res) => {
@@ -231,7 +265,7 @@ api.post('/bank/:analystId/adjustments', async (req, res) => {
     const result = await appendMovement(client, { analystId: path.data, type: 'manual_adjustment', minutes: body.data.minutes, date: body.data.date, reason: body.data.reason, idempotencyKey: key.data });
     await client.query('COMMIT');
     res.status(201).json(result);
-  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
 });
 
 api.post('/bank/:analystId/deduct-days', async (req, res) => {
@@ -253,7 +287,7 @@ api.post('/bank/:analystId/deduct-days', async (req, res) => {
     }
     await client.query('COMMIT');
     res.status(201).json({ movements, balanceMinutes: movements.at(-1).balance_after });
-  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
 });
 
 api.get('/reports', async (req, res) => {

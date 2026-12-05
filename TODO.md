@@ -1,5 +1,17 @@
 # Time Control — resultados e critérios
 
+## Correções deste lote (2026-12-05)
+- [x] Item 1: registrar “Sem almoço” como intervalo ignorado e permitir crédito do período previsto.
+- [x] Item 2: mostrar horários previstos como sugestão e preencher somente por ação explícita.
+- [x] Item 3: preservar snapshot histórico, exigir troca explícita de escala e respeitar folgas.
+- [x] Item 4: corrigir marcação pela diferença histórica no ledger append-only, inclusive após zeragem.
+- [x] Item 5: devolver erros de cálculo como HTTP 422 e manter mensagem útil na linha.
+- [x] Item 6: recalcular extras e atrasos do mês a partir do estado atual da tabela attendance.
+- [x] Item 13: aceitar status de backup expired e continuar a poda após falha de atualização de um lote.
+- [ ] Itens 7–12 (segurança): não alterados a pedido do gerente.
+- [x] Itens 14–18: validar distribuição JSON, formatar saldo, rotular campos reservados, imprimir, desambiguar gráficos, proteger exportação Excel e atualizar documentação.
+- [ ] A migration 003 foi verificada por teste estático de idempotência; não foi executada contra o Neon operacional.
+
 ## Base de aplicação, autenticação e instalação — em andamento
 - [ ] Criar frontend completo em React e backend Node.js/Express com API REST, arquitetura modular e interface responsiva.
 - [ ] Criar `Time Control` (duas palavras), documentação de instalação, `.env.example` sem credenciais reais e excluir `.env` do Git.
