@@ -3,7 +3,7 @@ import { stdin, stdout } from 'node:process';
 
 if (!stdin.isTTY) throw new Error('Execute em um terminal interativo para que a senha não seja exibida.');
 let password = '';
-stdout.write('Senha do gerente (mínimo 12 caracteres; entrada oculta): ');
+stdout.write('Senha do gerente (mínimo 8 caracteres; entrada oculta): ');
 stdin.setRawMode(true); stdin.resume(); stdin.setEncoding('utf8');
 const entered = await new Promise((resolve, reject) => {
   const onData = (chunk) => {
@@ -18,6 +18,6 @@ const entered = await new Promise((resolve, reject) => {
   stdin.on('data', onData);
 });
 try {
-  if (entered.length < 12) throw new Error('Use uma senha com pelo menos 12 caracteres.');
+  if (entered.length < 8) throw new Error('Use uma senha com pelo menos 8 caracteres.');
   console.log(await bcrypt.hash(entered, 12));
 } finally { password = ''; }
