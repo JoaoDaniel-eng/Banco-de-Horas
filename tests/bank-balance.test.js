@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBalanceChange, balanceResetDelta, currentBalance } from '../server/services/bank-balance.js';
+import { applyBalanceChange, balanceResetDelta, currentBalance, leaveDayDelta } from '../server/services/bank-balance.js';
 
 function fakeClient(initialBalance = 0) {
   let balance = initialBalance;
@@ -36,4 +36,16 @@ test('aplica somente delta e não grava histórico ou motivo', async () => {
   assert.match(client.queries[0].sql, /UPDATE analysts SET balance_minutes=balance_minutes\+\$2/);
   assert.deepEqual(client.queries[0].values, ['analyst-id', -25]);
   assert.doesNotMatch(client.queries[0].sql, /bank_transactions|reason|history/i);
+});
+
+test('compensa um dia de folga somente quando o saldo supera um dia configurado', () => {
+  assert.equal(leaveDayDelta(451, 450), -450);
+  assert.equal(leaveDayDelta(450, 450), null);
+  assert.equal(leaveDayDelta(449, 450), null);
+  assert.equal(leaveDayDelta(0, 450), null);
+  assert.equal(leaveDayDelta(-120, 450), null);
+  assert.equal(leaveDayDelta(961, 480), -480);
+  assert.throws(() => leaveDayDelta(961, 0));
+  assert.throws(() => leaveDayDelta(961, 450.5));
+  assert.throws(() => leaveDayDelta(1.5, 450));
 });

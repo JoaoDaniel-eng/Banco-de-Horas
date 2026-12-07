@@ -7,6 +7,13 @@ export function balanceResetDelta(balanceMinutes) {
   return balanceMinutes === 0 ? 0 : -balanceMinutes;
 }
 
+export function leaveDayDelta(balanceMinutes, dayMinutes) {
+  if (!Number.isSafeInteger(balanceMinutes) || !Number.isSafeInteger(dayMinutes) || dayMinutes <= 0) {
+    throw new Error('Saldo e duração do dia devem ser minutos inteiros válidos.');
+  }
+  return balanceMinutes > dayMinutes ? -dayMinutes : null;
+}
+
 export async function currentBalance(client, analystId) {
   const { rows } = await client.query('SELECT balance_minutes FROM analysts WHERE id=$1', [analystId]);
   return Number(rows[0]?.balance_minutes ?? 0);

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from './db/pool.js';
 import { calculateAttendance, formatDaysAndHours } from './services/calculation.js';
-import { applyBalanceChange, balanceResetDelta, currentBalance, lockAnalyst } from './services/bank-balance.js';
+import { applyBalanceChange, balanceResetDelta, currentBalance, leaveDayDelta, lockAnalyst } from './services/bank-balance.js';
 import { isUnchangedAttendance, normalizeBreaks, recordAttendanceBalance } from './services/attendance-balance.js';
 import { claimRequestKey } from './services/request-deduplication.js';
 import { currentMonthSaoPaulo, summarizeMonthAttendance } from './services/dashboard-summary.js';
@@ -181,7 +181,7 @@ api.get('/bank', async (req, res) => {
   if (!rows.length) return res.status(404).json({ error: 'not_found', message: 'Analista não encontrado.' });
   const { rows: dayConfig } = await pool.query("SELECT value->>'dayMinutes' AS day_minutes FROM app_settings WHERE key='calculation_rules'");
   const dayMinutes = Number(dayConfig[0]?.day_minutes || 450);
-  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes) });
+  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes), dayMinutes });
 });
 
 api.post('/bank/:analystId/reset', async (req, res) => {
@@ -238,6 +238,31 @@ api.post('/bank/:analystId/deduct-days', async (req, res) => {
     const balanceMinutes = await applyBalanceChange(client, path.data, -dayMinutes * body.data.days);
     await client.query('COMMIT');
     res.status(201).json({ balanceMinutes });
+  } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
+});
+
+api.post('/bank/:analystId/leave-day', async (req, res) => {
+  const path = uuid.safeParse(req.params.analystId);
+  const key = z.string().uuid().safeParse(req.get('Idempotency-Key'));
+  if (!path.success || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Identificador e chave da operação são necessários para registrar a folga.' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await lockAnalyst(client, path.data);
+    const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
+    if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
+    if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
+    const { rows: config } = await client.query("SELECT (value->>'dayMinutes')::int AS day_minutes FROM app_settings WHERE key='calculation_rules'");
+    const dayMinutes = Number(config[0]?.day_minutes || 450);
+    const balance = await currentBalance(client, path.data);
+    const delta = leaveDayDelta(balance, dayMinutes);
+    if (delta === null) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'insufficient_balance', message: `O saldo precisa ser maior que ${dayMinutes} minutos para compensar um dia de folga.` });
+    }
+    const balanceMinutes = await applyBalanceChange(client, path.data, delta);
+    await client.query('COMMIT');
+    res.status(201).json({ balanceMinutes, deductedMinutes: dayMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 

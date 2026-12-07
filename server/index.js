@@ -56,6 +56,7 @@ const csrfCheck = (req, res, next) => {
   if (!token || !req.session.csrf || token.length !== req.session.csrf.length || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(req.session.csrf))) return res.status(403).json({ error: 'csrf_failed', message: 'Atualize a página e tente novamente.' });
   next();
 };
+const apiCsrfCheck = (req, res, next) => ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? next() : csrfCheck(req, res, next);
 app.post('/api/auth/login', loginLimiter, csrfCheck, requireDatabase, async (req, res, next) => {
   try {
     const { username, password } = req.body || {};
@@ -79,7 +80,7 @@ app.post('/api/auth/logout', csrfCheck, (req, res, next) => {
     res.status(204).end();
   });
 });
-app.use('/api', requireDatabase, api);
+app.use('/api', requireDatabase, apiCsrfCheck, api);
 
 const staticRoot = path.join(here, '../dist');
 app.use(express.static(staticRoot, { index: false, maxAge: production ? '1h' : 0 }));
