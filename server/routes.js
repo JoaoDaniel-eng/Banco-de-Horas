@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from './db/pool.js';
 import { calculateAttendance, formatDaysAndHours } from './services/calculation.js';
-import { appendMovement, balanceResetMovement, currentBalance, lockAnalyst } from './services/bank-ledger.js';
-import { isUnchangedAttendance, normalizeBreaks, recordAttendanceLedger } from './services/attendance-ledger.js';
+import { applyBalanceChange, balanceResetDelta, currentBalance, lockAnalyst } from './services/bank-balance.js';
+import { isUnchangedAttendance, normalizeBreaks, recordAttendanceBalance } from './services/attendance-balance.js';
+import { claimRequestKey } from './services/request-deduplication.js';
 import { currentMonthSaoPaulo, summarizeMonthAttendance } from './services/dashboard-summary.js';
 
 export const api = Router();
@@ -22,8 +23,7 @@ const templateShape = (row) => ({ id: row.id, slug: row.slug, name: row.name, st
 api.get('/me', (_req, res) => res.json({ username: process.env.ADMIN_USERNAME }));
 
 api.get('/analysts', async (_req, res) => {
-  const { rows } = await pool.query(`SELECT a.id,a.name,a.created_at,COALESCE(SUM(t.amount_minutes),0)::int AS balance_minutes
-    FROM analysts a LEFT JOIN bank_transactions t ON t.analyst_id=a.id WHERE a.archived_at IS NULL GROUP BY a.id ORDER BY a.created_at`);
+  const { rows } = await pool.query('SELECT id,name,created_at,balance_minutes FROM analysts WHERE archived_at IS NULL ORDER BY created_at');
   res.json(rows.map((row) => ({ ...row, balanceMinutes: row.balance_minutes, initials: initials(row.name) })));
 });
 
@@ -54,16 +54,10 @@ api.delete('/analysts/:id', async (req, res) => {
 api.get('/analysts/:id/profile', async (req, res) => {
   const path = analystId.safeParse(req.params);
   if (!path.success) return res.status(400).json({ error: 'validation_error', message: 'Identificador inválido.' });
-  const { rows } = await pool.query(`SELECT a.id,a.name,a.created_at,a.archived_at,COALESCE(SUM(t.amount_minutes),0)::int AS balance_minutes,
-    COALESCE(SUM(t.amount_minutes) FILTER (WHERE t.amount_minutes>0),0)::int AS positive_minutes,
-    COALESCE(SUM(t.amount_minutes) FILTER (WHERE t.amount_minutes<0),0)::int AS negative_minutes
-    FROM analysts a LEFT JOIN bank_transactions t ON t.analyst_id=a.id WHERE a.id=$1 GROUP BY a.id`, [path.data.id]);
+  const { rows } = await pool.query('SELECT id,name,created_at,archived_at,balance_minutes FROM analysts WHERE id=$1', [path.data.id]);
   if (!rows.length) return res.status(404).json({ error: 'not_found', message: 'Analista não encontrado.' });
-  const [ledger, attendance] = await Promise.all([
-    pool.query('SELECT id,movement_type,occurred_on,amount_minutes,balance_before,balance_after,reason,created_at FROM bank_transactions WHERE analyst_id=$1 ORDER BY created_at DESC LIMIT 100', [path.data.id]),
-    pool.query('SELECT work_date,status,entry_time,exit_time,minutes_worked,daily_balance_minutes,updated_at FROM attendance WHERE analyst_id=$1 ORDER BY work_date DESC LIMIT 100', [path.data.id]),
-  ]);
-  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, positiveMinutes: rows[0].positive_minutes, negativeMinutes: rows[0].negative_minutes, ledger: ledger.rows, attendance: attendance.rows });
+  const { rows: attendance } = await pool.query('SELECT work_date,status,entry_time,exit_time,minutes_worked,daily_balance_minutes,updated_at FROM attendance WHERE analyst_id=$1 ORDER BY work_date DESC LIMIT 100', [path.data.id]);
+  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, attendance });
 });
 
 api.get('/shifts', async (_req, res) => {
@@ -131,8 +125,8 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
   try {
     await client.query('BEGIN');
     await lockAnalyst(client, path.data.analystId);
-    const duplicate = await client.query('SELECT 1 FROM bank_transactions WHERE idempotency_key LIKE $1 LIMIT 1', [`${idempotency.data}:%`]);
-    if (duplicate.rows.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
+    const claimed = await claimRequestKey(client, idempotency.data);
+    if (!claimed) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
     const existing = await client.query('SELECT * FROM attendance WHERE analyst_id=$1 AND work_date=$2::date FOR UPDATE', [path.data.analystId, path.data.date]);
     let snapshot = existing.rows[0]?.shift_snapshot;
     let selectedTemplateId = null;
@@ -159,18 +153,21 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
     const rules = rulesQuery.rows[0]?.value || {};
     const calculated = calculateAttendance({ entryTime: body.data.entryTime, exitTime: body.data.exitTime, shift: snapshot, breaks: body.data.breaks, rules });
     const normalizedBreaks = normalizeBreaks(body.data.breaks);
-    if (isUnchangedAttendance(existing.rows[0], { snapshot, entryTime: body.data.entryTime, exitTime: body.data.exitTime, breaks: normalizedBreaks, calculated })) {
+    const previousContributionMinutes = Number(existing.rows[0]?.balance_contribution_minutes || 0);
+    const nextContributionMinutes = calculated.complete ? calculated.dailyBalanceMinutes : 0;
+    if (isUnchangedAttendance(existing.rows[0], { snapshot, entryTime: body.data.entryTime, exitTime: body.data.exitTime, breaks: normalizedBreaks, calculated })
+      && previousContributionMinutes === nextContributionMinutes) {
       const current = existing.rows[0];
       const unchangedBalance = await currentBalance(client, path.data.analystId);
       await client.query('COMMIT');
       return res.json({ id: current.id, analyst_id: current.analyst_id, work_date: current.work_date, shift_snapshot: current.shift_snapshot, entry_time: current.entry_time, exit_time: current.exit_time, breaks: current.breaks, status: current.status, minutes_worked: current.minutes_worked, daily_balance_minutes: current.daily_balance_minutes, revision: current.revision, updated_at: current.updated_at, shift_template_id: selectedTemplateId, calculation: calculated, balanceMinutes: unchangedBalance, unchanged: true });
     }
-    const saved = await client.query(`INSERT INTO attendance(analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision)
-      VALUES($1,$2::date,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,1)
-      ON CONFLICT(analyst_id,work_date) DO UPDATE SET entry_time=EXCLUDED.entry_time,exit_time=EXCLUDED.exit_time,breaks=EXCLUDED.breaks,status=EXCLUDED.status,minutes_worked=EXCLUDED.minutes_worked,daily_balance_minutes=EXCLUDED.daily_balance_minutes,revision=attendance.revision+1,updated_at=now()
-      RETURNING id,analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,revision,updated_at`,
-    [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(normalizedBreaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes]);
-    await recordAttendanceLedger(client, { analystId: path.data.analystId, attendanceId: saved.rows[0].id, date: path.data.date, calculated, idempotencyPrefix: idempotency.data });
+    const saved = await client.query(`INSERT INTO attendance(analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,balance_contribution_minutes,revision)
+      VALUES($1,$2::date,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,$10,1)
+      ON CONFLICT(analyst_id,work_date) DO UPDATE SET entry_time=EXCLUDED.entry_time,exit_time=EXCLUDED.exit_time,breaks=EXCLUDED.breaks,status=EXCLUDED.status,minutes_worked=EXCLUDED.minutes_worked,daily_balance_minutes=EXCLUDED.daily_balance_minutes,balance_contribution_minutes=EXCLUDED.balance_contribution_minutes,revision=attendance.revision+1,updated_at=now()
+      RETURNING id,analyst_id,work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,balance_contribution_minutes,revision,updated_at`,
+    [path.data.analystId, path.data.date, JSON.stringify(snapshot), body.data.entryTime, body.data.exitTime, JSON.stringify(normalizedBreaks), calculated.complete ? 'complete' : 'pending', calculated.minutesWorked, calculated.dailyBalanceMinutes, nextContributionMinutes]);
+    await recordAttendanceBalance(client, { analystId: path.data.analystId, previousContributionMinutes, calculated });
     const balance = await currentBalance(client, path.data.analystId);
     await client.query('COMMIT');
     res.json({ ...saved.rows[0], shift_template_id: selectedTemplateId, calculation: calculated, balanceMinutes: balance });
@@ -180,98 +177,83 @@ api.put('/attendance/:analystId/:date', async (req, res) => {
 api.get('/bank', async (req, res) => {
   const analyst = uuid.safeParse(req.query.analystId);
   if (!analyst.success) return res.status(400).json({ error: 'validation_error', message: 'Selecione um analista.' });
-  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,COALESCE(SUM(t.amount_minutes),0)::int AS balance_minutes,
-    COALESCE(SUM(t.amount_minutes) FILTER (WHERE t.amount_minutes>0),0)::int AS credits_minutes,
-    COALESCE(SUM(t.amount_minutes) FILTER (WHERE t.amount_minutes<0),0)::int AS debits_minutes
-    FROM analysts a LEFT JOIN bank_transactions t ON t.analyst_id=a.id WHERE a.id=$1 GROUP BY a.id`, [analyst.data]);
+  const { rows } = await pool.query('SELECT id AS analyst_id,name,balance_minutes FROM analysts WHERE id=$1', [analyst.data]);
   if (!rows.length) return res.status(404).json({ error: 'not_found', message: 'Analista não encontrado.' });
-  const [history, dayConfig] = await Promise.all([
-    pool.query('SELECT id,movement_type,occurred_on,amount_minutes,balance_before,balance_after,reason,created_at FROM bank_transactions WHERE analyst_id=$1 ORDER BY created_at DESC LIMIT 200', [analyst.data]),
-    pool.query("SELECT value->>'dayMinutes' AS day_minutes FROM app_settings WHERE key='calculation_rules'"),
-  ]);
-  const dayMinutes = Number(dayConfig.rows[0]?.day_minutes || 450);
-  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes), creditsMinutes: rows[0].credits_minutes, debitsMinutes: rows[0].debits_minutes, history: history.rows });
+  const { rows: dayConfig } = await pool.query("SELECT value->>'dayMinutes' AS day_minutes FROM app_settings WHERE key='calculation_rules'");
+  const dayMinutes = Number(dayConfig[0]?.day_minutes || 450);
+  res.json({ ...rows[0], balanceMinutes: rows[0].balance_minutes, balanceFormatted: formatDaysAndHours(rows[0].balance_minutes, dayMinutes) });
 });
 
 api.post('/bank/:analystId/reset', async (req, res) => {
   const path = uuid.safeParse(req.params.analystId);
-  const body = z.object({ date: dateText }).safeParse(req.body);
   const key = uuid.safeParse(req.get('Idempotency-Key'));
-  if (!path.success || !body.success || !checkDate(body.data.date) || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Identificador, data e chave da operação são necessários para zerar o saldo.' });
+  if (!path.success || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Identificador e chave da operação são necessários para zerar o saldo.' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await lockAnalyst(client, path.data);
     const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
     if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
-    const duplicate = await client.query('SELECT id,analyst_id,movement_type,occurred_on,amount_minutes,balance_after,reason FROM bank_transactions WHERE idempotency_key=$1', [key.data]);
-    if (duplicate.rows.length) {
-      const prior = duplicate.rows[0];
-      if (prior.analyst_id !== path.data || prior.movement_type !== 'manual_adjustment' || prior.reason !== 'Zeragem do saldo solicitada pelo gerente.' || String(prior.occurred_on).slice(0, 10) !== body.data.date) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'idempotency_conflict', message: 'Esta chave já foi usada em outra operação.' }); }
-      await client.query('COMMIT');
-      return res.json({ duplicate: true, movement: prior, balanceMinutes: prior.balance_after });
-    }
+    if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
     const balance = await currentBalance(client, path.data);
-    const movement = balanceResetMovement(balance, body.data.date);
-    if (!movement) { await client.query('COMMIT'); return res.json({ noop: true, balanceMinutes: 0 }); }
-    const saved = await appendMovement(client, { analystId: path.data, ...movement, idempotencyKey: key.data });
+    const delta = balanceResetDelta(balance);
+    const balanceMinutes = delta === 0 ? balance : await applyBalanceChange(client, path.data, delta);
     await client.query('COMMIT');
-    res.status(201).json({ movement: saved, previousBalanceMinutes: balance, balanceMinutes: saved.balance_after });
+    res.status(201).json({ noop: delta === 0, balanceMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 
 api.post('/bank/:analystId/adjustments', async (req, res) => {
   const path = uuid.safeParse(req.params.analystId);
-  const body = z.object({ minutes: z.number().int().min(-100000).max(100000).refine((value) => value !== 0), date: dateText, reason: z.string().trim().min(3).max(1000) }).safeParse(req.body);
+  const body = z.object({ minutes: z.number().int().min(-100000).max(100000).refine((value) => value !== 0) }).safeParse(req.body);
   const key = z.string().uuid().safeParse(req.get('Idempotency-Key'));
-  if (!path.success || !body.success || !checkDate(body.data.date) || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Ajuste inválido. Informe minutos inteiros, data, justificativa e chave da operação.' });
+  if (!path.success || !body.success || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Ajuste inválido. Informe minutos inteiros e chave da operação.' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await lockAnalyst(client, path.data);
-    const duplicate = await client.query('SELECT id,amount_minutes,balance_after FROM bank_transactions WHERE idempotency_key=$1', [key.data]);
-    if (duplicate.rows.length) { await client.query('COMMIT'); return res.json({ duplicate: true, movement: duplicate.rows[0] }); }
-    const result = await appendMovement(client, { analystId: path.data, type: 'manual_adjustment', minutes: body.data.minutes, date: body.data.date, reason: body.data.reason, idempotencyKey: key.data });
+    const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
+    if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
+    if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
+    const balanceMinutes = await applyBalanceChange(client, path.data, body.data.minutes);
     await client.query('COMMIT');
-    res.status(201).json(result);
+    res.status(201).json({ balanceMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 
 api.post('/bank/:analystId/deduct-days', async (req, res) => {
   const path = uuid.safeParse(req.params.analystId);
-  const body = z.object({ days: z.number().int().min(1).max(30), date: dateText, reason: z.string().trim().min(3).max(1000) }).safeParse(req.body);
+  const body = z.object({ days: z.number().int().min(1).max(30) }).safeParse(req.body);
   const key = z.string().uuid().safeParse(req.get('Idempotency-Key'));
-  if (!path.success || !body.success || !checkDate(body.data.date) || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Informe quantidade, data, motivo e chave da operação.' });
+  if (!path.success || !body.success || !key.success) return res.status(400).json({ error: 'validation_error', message: 'Informe a quantidade e a chave da operação.' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await lockAnalyst(client, path.data);
-    const prior = await client.query('SELECT 1 FROM bank_transactions WHERE idempotency_key LIKE $1 LIMIT 1', [`${key.data}:%`]);
-    if (prior.rows.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
+    const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
+    if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
+    if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
     const { rows: config } = await client.query("SELECT (value->>'dayMinutes')::int AS day_minutes FROM app_settings WHERE key='calculation_rules'");
     const dayMinutes = config[0]?.day_minutes || 450;
-    const movements = [];
-    for (let i = 0; i < body.data.days; i += 1) {
-      movements.push(await appendMovement(client, { analystId: path.data, type: 'day_deduction', minutes: -dayMinutes, date: body.data.date, reason: body.data.reason, idempotencyKey: `${key.data}:${i}` }));
-    }
+    const balanceMinutes = await applyBalanceChange(client, path.data, -dayMinutes * body.data.days);
     await client.query('COMMIT');
-    res.status(201).json({ movements, balanceMinutes: movements.at(-1).balance_after });
+    res.status(201).json({ balanceMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 
 api.get('/reports', async (req, res) => {
-  const query = z.object({ analystId: uuid.nullish(), from: dateText.nullish(), to: dateText.nullish(), type: z.string().max(32).nullish() }).safeParse(req.query);
+  const query = z.object({ analystId: uuid.nullish(), from: dateText.nullish(), to: dateText.nullish(), status: z.enum(['pending', 'complete']).nullish() }).safeParse(req.query);
   if (!query.success || (query.data.from && !checkDate(query.data.from)) || (query.data.to && !checkDate(query.data.to))) return res.status(400).json({ error: 'validation_error', message: 'Filtros de relatório inválidos.' });
   const conditions = [];
   const values = [];
   const add = (condition, value) => { values.push(value); conditions.push(condition.replace('?', `$${values.length}`)); };
-  if (query.data.analystId) add('t.analyst_id=?', query.data.analystId);
-  if (query.data.from) add('t.occurred_on>=?::date', query.data.from);
-  if (query.data.to) add('t.occurred_on<=?::date', query.data.to);
-  if (query.data.type) add('t.movement_type=?', query.data.type);
+  if (query.data.analystId) add('at.analyst_id=?', query.data.analystId);
+  if (query.data.from) add('at.work_date>=?::date', query.data.from);
+  if (query.data.to) add('at.work_date<=?::date', query.data.to);
+  if (query.data.status) add('at.status=?', query.data.status);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const { rows } = await pool.query(`SELECT t.id,t.analyst_id,a.name AS analyst_name,t.movement_type,t.occurred_on,t.amount_minutes,t.balance_before,t.balance_after,t.reason,t.created_at
-    FROM bank_transactions t JOIN analysts a ON a.id=t.analyst_id ${where} ORDER BY t.occurred_on DESC,t.created_at DESC LIMIT 5000`, values);
+  const { rows } = await pool.query(`SELECT at.id,at.analyst_id,a.name AS analyst_name,at.work_date,at.status,at.entry_time,at.exit_time,at.minutes_worked,at.daily_balance_minutes
+    FROM attendance at JOIN analysts a ON a.id=at.analyst_id ${where} ORDER BY at.work_date DESC,a.created_at LIMIT 5000`, values);
   res.json({ items: rows, total: rows.length });
 });
 

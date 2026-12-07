@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { currentMonthSaoPaulo, summarizeMonthAttendance } from '../server/services/dashboard-summary.js';
-import { isUnchangedAttendance, normalizeBreaks } from '../server/services/attendance-ledger.js';
+import { isUnchangedAttendance, normalizeBreaks } from '../server/services/attendance-balance.js';
 
 const e1 = { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] };
 const dia = (entry, exit) => ({ shift_snapshot: e1, entry_time: entry, exit_time: exit, breaks: [{ key: 'lunch', startTime: '12:30', endTime: '14:00', skipped: false }] });

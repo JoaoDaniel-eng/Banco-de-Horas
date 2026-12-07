@@ -1,41 +1,18 @@
-import { appendMovement, attendanceContribution } from './bank-ledger.js';
+import { applyBalanceChange, currentBalance } from './bank-balance.js';
 
-export function attendanceLedgerChanges(previousContributionMinutes, calculated, date) {
+export function attendanceBalanceDelta(previousContributionMinutes, calculated) {
   if (!Number.isInteger(previousContributionMinutes)) throw new Error('A contribuição anterior deve ser um número inteiro de minutos.');
-  if (!calculated || !Array.isArray(calculated.components)) throw new Error('O resultado do cálculo é inválido.');
-
-  const changes = [];
-  if (previousContributionMinutes !== 0) {
-    changes.push({
-      type: 'reversal',
-      minutes: -previousContributionMinutes,
-      reason: `Compensação da marcação anterior (${date})`,
-    });
-  }
-  if (calculated.complete) {
-    for (const item of calculated.components) {
-      if (item.minutes) changes.push({
-        type: item.type,
-        minutes: item.minutes,
-        reason: `${item.label} — registro ${date}`,
-      });
-    }
-  }
-  return changes;
+  if (!calculated || typeof calculated.complete !== 'boolean') throw new Error('O resultado do cálculo é inválido.');
+  const nextContributionMinutes = calculated.complete ? calculated.dailyBalanceMinutes : 0;
+  if (!Number.isInteger(nextContributionMinutes)) throw new Error('O saldo diário calculado é inválido.');
+  return nextContributionMinutes - previousContributionMinutes;
 }
 
-// Lança no livro-razão a diferença entre o que o ponto já contribuía e o novo cálculo.
-export async function recordAttendanceLedger(client, { analystId, attendanceId, date, calculated, idempotencyPrefix }) {
-  const previous = await attendanceContribution(client, analystId, attendanceId);
-  const changes = attendanceLedgerChanges(previous, calculated, date);
-  let index = 0;
-  for (const movement of changes) {
-    await appendMovement(client, {
-      analystId, date, type: movement.type, minutes: movement.minutes, reason: movement.reason, attendanceId,
-      idempotencyKey: idempotencyPrefix ? `${idempotencyPrefix}:${index++}` : undefined,
-    });
-  }
-  return changes;
+// Saldo diário salvo no próprio ponto é a contribuição anterior; aplicar somente a diferença evita reaplicar dias já corrigidos.
+export async function recordAttendanceBalance(client, { analystId, previousContributionMinutes, calculated }) {
+  const deltaMinutes = attendanceBalanceDelta(previousContributionMinutes, calculated);
+  if (deltaMinutes !== 0) await applyBalanceChange(client, analystId, deltaMinutes);
+  return { deltaMinutes, balanceMinutes: await currentBalance(client, analystId) };
 }
 
 const timeOrNull = (value) => (value ? String(value).slice(0, 5) : null);
