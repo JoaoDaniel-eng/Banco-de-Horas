@@ -8,15 +8,19 @@
 @media(max-width:560px){.stat-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:13px}.stat-value{font-size:18px}.page-heading{display:block}.page-heading .btn{margin-top:15px}.topbar{padding:0 14px}.top-subtitle{display:none}.page{padding:18px 13px 30px}.user-chip .user-label{display:none}.section-card{padding:14px}.calendar-grid{grid-template-columns:repeat(7,minmax(45px,1fr))}.calendar-day{min-height:74px;padding:4px}.calendar-assignment{font-size:8px}.login-form-area{padding:26px 20px}.nav-item{min-height:44px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
 
-/* Aparência configurável: tema, cor de destaque e decorações opcionais. */
-:root[data-theme="default"]{--theme-wash:transparent}
-:root[data-theme="christmas"]{--theme-wash:rgba(37,132,86,.11)}
-:root[data-theme="halloween"]{--theme-wash:rgba(134,71,181,.12)}
-:root[data-theme="easter"]{--theme-wash:rgba(235,155,193,.12)}
-:root[data-theme="new-year"]{--theme-wash:rgba(213,171,70,.13)}
-:root[data-theme="valentines"]{--theme-wash:rgba(220,93,133,.12)}
-:root[data-theme="brazil-independence"]{--theme-wash:rgba(35,153,96,.12)}
-body{background-color:var(--canvas);background-image:radial-gradient(ellipse at 100% 0%,var(--theme-wash,transparent),transparent 52%)}
+/* Aparência configurável: temas comemorativos perceptíveis e cor de destaque independente. */
+:root{--event-accent:var(--accent)}
+:root[data-theme="default"]{--theme-wash:transparent;--event-accent:var(--accent)}
+:root[data-theme="christmas"]{--theme-wash:rgba(37,132,86,.2);--event-accent:#49c58b}
+:root[data-theme="halloween"]{--theme-wash:rgba(134,71,181,.2);--event-accent:#c295f4}
+:root[data-theme="easter"]{--theme-wash:rgba(235,155,193,.22);--event-accent:#f0a6c7}
+:root[data-theme="new-year"]{--theme-wash:rgba(213,171,70,.22);--event-accent:#f2cc69}
+:root[data-theme="valentines"]{--theme-wash:rgba(220,93,133,.2);--event-accent:#fa91b0}
+:root[data-theme="brazil-independence"]{--theme-wash:rgba(35,153,96,.2);--event-accent:#55d191}
+body{background-color:var(--canvas);background-image:radial-gradient(ellipse at 100% 0%,var(--theme-wash,transparent),transparent 70%)}
+:root[data-theme]:not([data-theme="default"]) .topbar{border-bottom:3px solid var(--event-accent)}
+:root[data-theme]:not([data-theme="default"]) .brand-mark{color:var(--event-accent);border-color:var(--event-accent)}
+:root[data-theme]:not([data-theme="default"]) .nav-item.active{background:color-mix(in srgb,var(--event-accent),transparent 84%);color:var(--event-accent)}
 body::after{content:"";display:none;position:fixed;inset:-120px 0 0;z-index:20;pointer-events:none;opacity:var(--decoration-opacity,.2);background-image:radial-gradient(2px 2px at 24px 36px,#fff 98%,transparent),radial-gradient(2px 2px at 88px 116px,#fff 98%,transparent),radial-gradient(1.5px 1.5px at 144px 62px,#fff 98%,transparent);background-size:180px 180px;animation:tc-snowfall 12s linear infinite}
 :root[data-theme="christmas"][data-snow="on"] body::after{display:block}
 @keyframes tc-snowfall{to{background-position:0 180px}}
