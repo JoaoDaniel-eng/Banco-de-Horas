@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentMonthSaoPaulo, summarizeMonthAttendance } from '../server/services/dashboard-summary.js';
+import { currentMonthSaoPaulo, overtimeAndLateMinutes, settledForAttendanceRow, summarizeMonthAttendance } from '../server/services/dashboard-summary.js';
 import { isUnchangedAttendance, normalizeBreaks } from '../server/services/attendance-balance.js';
 
 const e1 = { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] };
@@ -39,4 +39,30 @@ test('comparação de salvamento idêntico aceita HH:MM:SS do banco e ignora a o
   assert.equal(isUnchangedAttendance(salvo, { ...igual, snapshot: { ...e1, endTime: '17:00' } }), false);
   assert.equal(isUnchangedAttendance(undefined, igual), false);
   assert.deepEqual(normalizeBreaks([{ key: 'lunch', startTime: '12:30', endTime: '14:00', skipped: true }]), [{ key: 'lunch', skipped: true }]);
+});
+
+test('zerar o saldo quita as extras do mês: ponto zerado conta 0 e ponto novo conta cheio', () => {
+  const zerado = { ...dia('08:30', '18:30'), settled_overtime_minutes: 30, settled_late_minutes: 0 };
+  assert.deepEqual(summarizeMonthAttendance([zerado]), { overtimeMinutes: 0, lateMinutes: 0, skipped: 0 });
+  const novo = dia('08:30', '19:00');
+  assert.equal(summarizeMonthAttendance([zerado, novo]).overtimeMinutes, 60);
+});
+
+test('ponto corrigido depois da zeragem conta só a diferença no mês, igual ao banco', () => {
+  const corrigido = { ...dia('08:30', '18:35'), settled_overtime_minutes: 30, settled_late_minutes: 0 };
+  assert.equal(summarizeMonthAttendance([corrigido]).overtimeMinutes, 5);
+  const reduzido = { ...dia('08:30', '18:20'), settled_overtime_minutes: 30, settled_late_minutes: 0 };
+  assert.equal(summarizeMonthAttendance([reduzido]).overtimeMinutes, 0, 'o mês não negativiza por ponto quitado');
+});
+
+test('atraso quitado na zeragem também zera, e atraso novo conta', () => {
+  const zerado = { ...dia('08:45', '18:00'), settled_overtime_minutes: 0, settled_late_minutes: 15 };
+  assert.deepEqual(summarizeMonthAttendance([zerado]), { overtimeMinutes: 0, lateMinutes: 0, skipped: 0 });
+  assert.equal(summarizeMonthAttendance([dia('08:45', '18:00')]).lateMinutes, 15);
+});
+
+test('settledForAttendanceRow devolve as extras/atrasos atuais do ponto e 0 para ponto pendente', () => {
+  assert.deepEqual(settledForAttendanceRow(dia('08:45', '18:30')), { overtimeMinutes: 30, lateMinutes: 15 });
+  assert.deepEqual(settledForAttendanceRow(dia('08:30', null)), { overtimeMinutes: 0, lateMinutes: 0 });
+  assert.deepEqual(overtimeAndLateMinutes({ components: [{ type: 'overtime', minutes: 30 }, { type: 'late', minutes: -15 }] }), { overtimeMinutes: 30, lateMinutes: 15 });
 });

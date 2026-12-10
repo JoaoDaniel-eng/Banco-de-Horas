@@ -5,7 +5,7 @@ import { calculateAttendance, formatDaysAndHours } from './services/calculation.
 import { applyBalanceChange, balanceResetDelta, currentBalance, leaveDayDelta, lockAnalyst } from './services/bank-balance.js';
 import { isUnchangedAttendance, normalizeBreaks, recordAttendanceBalance } from './services/attendance-balance.js';
 import { claimRequestKey } from './services/request-deduplication.js';
-import { currentMonthSaoPaulo, summarizeMonthAttendance } from './services/dashboard-summary.js';
+import { currentMonthSaoPaulo, settledForAttendanceRow, summarizeMonthAttendance } from './services/dashboard-summary.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -195,11 +195,33 @@ api.post('/bank/:analystId/reset', async (req, res) => {
     const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
     if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
     if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
+    // Zerar o saldo quita também as extras/atrasos do mês deste analista:
+    // grava em cada ponto completo o quanto ele tinha de extra/atraso agora,
+    // para o dashboard descontar isso e voltar a 0. Só o que for marcado ou
+    // corrigido depois da zeragem volta a contar (só a diferença, igual ao
+    // banco). Vale mesmo quando o saldo já estava em 0: é assim que se limpa
+    // o card do mês sem mexer nas marcações.
+    const rulesQuery = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
+    const rules = rulesQuery.rows[0]?.value || {};
+    const attendance = await client.query(
+      'SELECT id,shift_snapshot,entry_time,exit_time,breaks FROM attendance WHERE analyst_id=$1 AND status=$2',
+      [path.data, 'complete'],
+    );
+    let settledRows = 0;
+    for (const row of attendance.rows) {
+      const settled = settledForAttendanceRow(row, rules);
+      await client.query(
+        'UPDATE attendance SET settled_overtime_minutes=$2, settled_late_minutes=$3 WHERE id=$1',
+        [row.id, settled.overtimeMinutes, settled.lateMinutes],
+      );
+      settledRows += 1;
+    }
+    await client.query('UPDATE analysts SET bank_reset_at=now() WHERE id=$1', [path.data]);
     const balance = await currentBalance(client, path.data);
     const delta = balanceResetDelta(balance);
     const balanceMinutes = delta === 0 ? balance : await applyBalanceChange(client, path.data, delta);
     await client.query('COMMIT');
-    res.status(201).json({ noop: delta === 0, balanceMinutes });
+    res.status(201).json({ noop: delta === 0, balanceMinutes, settledAttendanceRows: settledRows });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 
@@ -286,7 +308,7 @@ api.get('/dashboard/summary', async (req, res) => {
   const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).safeParse(req.query.month ?? currentMonthSaoPaulo());
   if (!month.success) return res.status(400).json({ error: 'validation_error', message: 'Informe mês no formato AAAA-MM.' });
   const [attendance, settings] = await Promise.all([
-    pool.query(`SELECT shift_snapshot,entry_time,exit_time,breaks FROM attendance WHERE status='complete' AND work_date >= ($1 || '-01')::date AND work_date < (($1 || '-01')::date + interval '1 month')`, [month.data]),
+    pool.query(`SELECT analyst_id,shift_snapshot,entry_time,exit_time,breaks,settled_overtime_minutes,settled_late_minutes FROM attendance WHERE status='complete' AND work_date >= ($1 || '-01')::date AND work_date < (($1 || '-01')::date + interval '1 month')`, [month.data]),
     pool.query("SELECT value FROM app_settings WHERE key='calculation_rules'"),
   ]);
   const summary = summarizeMonthAttendance(attendance.rows, settings.rows[0]?.value || {});
