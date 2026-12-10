@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer,
 import { attendanceDraftFromRecord, attendanceBreakPayload, defaultLunchForStart, draftAfterShiftChange, scheduledDraft } from './attendance-payload.js';
 import { createAttendanceAutosaver } from './attendance-autosave.js';
 import { minutesLabel } from './formatters.js';
+import { isNewVersionAvailable } from './version-check.js';
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const monthNow = () => today().slice(0, 7);
@@ -60,6 +61,7 @@ function App() {
   const [mode, setMode] = useState(localStorage.getItem('tc.mode') || 'light'); const [theme, setTheme] = useState(localStorage.getItem('tc.theme') || 'default');
   const [accentColor, setAccentColor] = useState('#146C70'); const [animations, setAnimations] = useState(true); const [snow, setSnow] = useState(false); const [decorationIntensity, setDecorationIntensity] = useState(20);
   const [toast, setToast] = useState(''); const [refresh, setRefresh] = useState(0); const [logoutBusy, setLogoutBusy] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false); const loadedVersionRef = useRef('');
   const notify = useCallback((message) => { setToast(message); window.clearTimeout(window.__tcToast); window.__tcToast = window.setTimeout(() => setToast(''), 3200); }, []);
   useEffect(() => {
     const root = document.documentElement;
@@ -71,6 +73,27 @@ function App() {
     localStorage.setItem('tc.mode', mode); localStorage.setItem('tc.theme', theme);
   }, [mode, theme, accentColor, animations, snow, decorationIntensity]);
   useEffect(() => { localStorage.setItem('tc.sidebar', collapsed ? 'collapsed' : 'expanded'); }, [collapsed]);
+  // Aviso de atualização: guarda a versão que estava no ar quando a página
+  // carregou e confere a cada minuto (e ao voltar para a aba) se o servidor
+  // já tem outra implantação. Quando muda, mostra o aviso no topo; clicar
+  // nele recarrega a página, como apertar F5.
+  useEffect(() => {
+    if (session !== 'authenticated') return undefined;
+    let live = true;
+    const check = async () => {
+      try {
+        const data = await api('/version');
+        if (!live || !data?.version) return;
+        if (!loadedVersionRef.current) { loadedVersionRef.current = data.version; return; }
+        if (isNewVersionAvailable(loadedVersionRef.current, data.version)) setUpdateAvailable(true);
+      } catch { /* sem versão não há aviso; a próxima verificação tenta de novo */ }
+    };
+    check();
+    const timer = window.setInterval(check, 60000);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => { live = false; window.clearInterval(timer); window.removeEventListener('focus', check); document.removeEventListener('visibilitychange', check); };
+  }, [session]);
   useEffect(() => {
     let live = true;
     (async () => {
@@ -103,7 +126,7 @@ function App() {
   if (session === 'loading') return <div className="loading">Carregando sessão…</div>;
   if (session === 'logged_out') return <Login csrf={csrf} setCsrf={setCsrf} databaseReady={dbReady} databaseMessage={dbMessage} onLogin={(name) => { setUsername(name); setDbReady(true); setSession('authenticated'); setPage('dashboard'); }} />;
   const navItem = defaultNav.find((item) => item.id === page) || defaultNav[0];
-  return <><div className={`mobile-overlay ${mobileOpen ? 'show' : ''}`} onClick={() => setMobileOpen(false)} /><div className={`tc-shell ${collapsed ? 'collapsed' : ''}`}><aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="brand"><span className="brand-mark">TC</span>{!collapsed && <span className="brand-name">Time Control</span>}</div><div className="nav-label">Gestão da equipe</div><nav className="nav-list" aria-label="Navegação principal">{defaultNav.map((item) => { const Icon = item.icon; return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => { setPage(item.id); setMobileOpen(false); }} title={collapsed ? item.label : undefined}><Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{item.label}</span>}</button>; })}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={logout} disabled={logoutBusy} title={collapsed ? 'Sair' : undefined}><LogOut size={17} />{!collapsed && <span>{logoutBusy ? 'Saindo…' : 'Sair'}</span>}</button><button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div></aside><section className="main"><header className="topbar"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><IconButton title="Abrir menu" className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu size={17} /></IconButton><div><div className="top-title">{navItem.label}</div><div className="top-subtitle">Gestão do ponto e do banco de horas</div></div></div><div className="top-actions"><IconButton title={mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>{mode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</IconButton><div className="user-chip"><div className="avatar">{(username || 'G').slice(0, 1).toUpperCase()}</div><span className="user-label" style={{ fontSize: 12 }}>{username}</span></div></div></header><main className="page"><PageContent page={page} notify={notify} refresh={refresh} setRefresh={setRefresh} mode={mode} setMode={setMode} theme={theme} setTheme={setTheme} accentColor={accentColor} setAccentColor={setAccentColor} animations={animations} setAnimations={setAnimations} snow={snow} setSnow={setSnow} decorationIntensity={decorationIntensity} setDecorationIntensity={setDecorationIntensity} /></main></section></div>{toast && <div role="status" style={{ position: 'fixed', bottom: 22, right: 22, zIndex: 30, background: 'var(--ink)', color: 'var(--surface)', borderRadius: 9, padding: '12px 16px', fontSize: 12, boxShadow: 'var(--shadow)' }}>{toast}</div>}</>;
+  return <><div className={`mobile-overlay ${mobileOpen ? 'show' : ''}`} onClick={() => setMobileOpen(false)} /><div className={`tc-shell ${collapsed ? 'collapsed' : ''}`}><aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="brand"><span className="brand-mark">TC</span>{!collapsed && <span className="brand-name">Time Control</span>}</div><div className="nav-label">Gestão da equipe</div><nav className="nav-list" aria-label="Navegação principal">{defaultNav.map((item) => { const Icon = item.icon; return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => { setPage(item.id); setMobileOpen(false); }} title={collapsed ? item.label : undefined}><Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{item.label}</span>}</button>; })}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={logout} disabled={logoutBusy} title={collapsed ? 'Sair' : undefined}><LogOut size={17} />{!collapsed && <span>{logoutBusy ? 'Saindo…' : 'Sair'}</span>}</button><button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div></aside><section className="main">{updateAvailable && <button type="button" className="update-banner" onClick={() => window.location.reload()}><RefreshCw size={15} /> Nova atualização disponível — clique aqui para atualizar</button>}<header className="topbar"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><IconButton title="Abrir menu" className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu size={17} /></IconButton><div><div className="top-title">{navItem.label}</div><div className="top-subtitle">Gestão do ponto e do banco de horas</div></div></div><div className="top-actions"><IconButton title={mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>{mode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</IconButton><div className="user-chip"><div className="avatar">{(username || 'G').slice(0, 1).toUpperCase()}</div><span className="user-label" style={{ fontSize: 12 }}>{username}</span></div></div></header><main className="page"><PageContent page={page} notify={notify} refresh={refresh} setRefresh={setRefresh} mode={mode} setMode={setMode} theme={theme} setTheme={setTheme} accentColor={accentColor} setAccentColor={setAccentColor} animations={animations} setAnimations={setAnimations} snow={snow} setSnow={setSnow} decorationIntensity={decorationIntensity} setDecorationIntensity={setDecorationIntensity} /></main></section></div>{toast && <div role="status" style={{ position: 'fixed', bottom: 22, right: 22, zIndex: 30, background: 'var(--ink)', color: 'var(--surface)', borderRadius: 9, padding: '12px 16px', fontSize: 12, boxShadow: 'var(--shadow)' }}>{toast}</div>}</>;
 }
 
 function PageContent(props) {

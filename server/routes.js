@@ -6,6 +6,7 @@ import { applyBalanceChange, balanceResetDelta, currentBalance, leaveDayDelta, l
 import { isUnchangedAttendance, normalizeBreaks, recordAttendanceBalance } from './services/attendance-balance.js';
 import { claimRequestKey } from './services/request-deduplication.js';
 import { consumeUnsettledOvertime, currentMonthSaoPaulo, settledForAttendanceRow, summarizeMonthAttendance } from './services/dashboard-summary.js';
+import { appVersion } from './services/version.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -21,6 +22,10 @@ const initials = (name) => name.trim().split(/\s+/).map((part) => part[0]).slice
 const templateShape = (row) => ({ id: row.id, slug: row.slug, name: row.name, startTime: row.start_time, endTime: row.end_time, breaks: row.breaks, active: row.active });
 
 api.get('/me', (_req, res) => res.json({ username: process.env.ADMIN_USERNAME }));
+
+// Versão da implantação atual. O app consulta de tempos em tempos; quando muda,
+// mostra o aviso de atualização no topo e o clique recarrega a página (F5).
+api.get('/version', (_req, res) => res.json({ version: appVersion() }));
 
 api.get('/analysts', async (_req, res) => {
   const { rows } = await pool.query('SELECT id,name,created_at,balance_minutes FROM analysts WHERE archived_at IS NULL ORDER BY created_at');
