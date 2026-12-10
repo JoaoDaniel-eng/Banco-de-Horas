@@ -5,7 +5,7 @@ import { calculateAttendance, formatDaysAndHours } from './services/calculation.
 import { applyBalanceChange, balanceResetDelta, currentBalance, leaveDayDelta, lockAnalyst } from './services/bank-balance.js';
 import { isUnchangedAttendance, normalizeBreaks, recordAttendanceBalance } from './services/attendance-balance.js';
 import { claimRequestKey } from './services/request-deduplication.js';
-import { currentMonthSaoPaulo, settledForAttendanceRow, summarizeMonthAttendance } from './services/dashboard-summary.js';
+import { consumeUnsettledOvertime, currentMonthSaoPaulo, settledForAttendanceRow, summarizeMonthAttendance } from './services/dashboard-summary.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -238,8 +238,13 @@ api.post('/bank/:analystId/adjustments', async (req, res) => {
     if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
     if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
     const balanceMinutes = await applyBalanceChange(client, path.data, body.data.minutes);
+    let overtimeDeductedMinutes = 0;
+    if (body.data.minutes < 0) {
+      const rulesQuery = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
+      ({ consumedMinutes: overtimeDeductedMinutes } = await consumeUnsettledOvertime(client, path.data, -body.data.minutes, rulesQuery.rows[0]?.value || {}));
+    }
     await client.query('COMMIT');
-    res.status(201).json({ balanceMinutes });
+    res.status(201).json({ balanceMinutes, overtimeDeductedMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 
@@ -255,11 +260,12 @@ api.post('/bank/:analystId/deduct-days', async (req, res) => {
     const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
     if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
     if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
-    const { rows: config } = await client.query("SELECT (value->>'dayMinutes')::int AS day_minutes FROM app_settings WHERE key='calculation_rules'");
-    const dayMinutes = config[0]?.day_minutes || 450;
+    const { rows: config } = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
+    const dayMinutes = Number(config[0]?.value?.dayMinutes || 450);
     const balanceMinutes = await applyBalanceChange(client, path.data, -dayMinutes * body.data.days);
+    const { consumedMinutes: overtimeDeductedMinutes } = await consumeUnsettledOvertime(client, path.data, dayMinutes * body.data.days, config[0]?.value || {});
     await client.query('COMMIT');
-    res.status(201).json({ balanceMinutes });
+    res.status(201).json({ balanceMinutes, overtimeDeductedMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 
@@ -274,8 +280,8 @@ api.post('/bank/:analystId/leave-day', async (req, res) => {
     const analyst = await client.query('SELECT id FROM analysts WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [path.data]);
     if (!analyst.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'not_found', message: 'Analista ativo não encontrado.' }); }
     if (!await claimRequestKey(client, key.data)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'duplicate_operation', message: 'Esta operação já foi processada.' }); }
-    const { rows: config } = await client.query("SELECT (value->>'dayMinutes')::int AS day_minutes FROM app_settings WHERE key='calculation_rules'");
-    const dayMinutes = Number(config[0]?.day_minutes || 450);
+    const { rows: config } = await client.query("SELECT value FROM app_settings WHERE key='calculation_rules'");
+    const dayMinutes = Number(config[0]?.value?.dayMinutes || 450);
     const balance = await currentBalance(client, path.data);
     const delta = leaveDayDelta(balance, dayMinutes);
     if (delta === null) {
@@ -283,8 +289,9 @@ api.post('/bank/:analystId/leave-day', async (req, res) => {
       return res.status(409).json({ error: 'insufficient_balance', message: `O saldo precisa ser maior que ${dayMinutes} minutos para compensar um dia de folga.` });
     }
     const balanceMinutes = await applyBalanceChange(client, path.data, delta);
+    const { consumedMinutes: overtimeDeductedMinutes } = await consumeUnsettledOvertime(client, path.data, dayMinutes, config[0]?.value || {});
     await client.query('COMMIT');
-    res.status(201).json({ balanceMinutes, deductedMinutes: dayMinutes });
+    res.status(201).json({ balanceMinutes, deductedMinutes: dayMinutes, overtimeDeductedMinutes });
   } catch (error) { await rollbackQuietly(client); throw error; } finally { client.release(); }
 });
 

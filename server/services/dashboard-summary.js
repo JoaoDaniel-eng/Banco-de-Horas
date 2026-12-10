@@ -63,6 +63,49 @@ export function settledForAttendanceRow(row, rules = {}) {
   }
 }
 
+// Divide um desconto do banco entre as extras ainda não quitadas do analista,
+// das mais antigas para as mais novas: a extra mais antiga é a primeira a ser paga.
+// `rows` já vem ordenadas por data; cada uma tem { id, overtimeMinutes, settledOvertimeMinutes }.
+// Retorna as novas quitações por ponto e quanto do desconto foi absorvido pelas extras.
+export function allocateOvertimeConsumption(rows, minutes) {
+  if (!Number.isSafeInteger(minutes) || minutes <= 0) return { allocations: [], consumedMinutes: 0 };
+  let remaining = minutes;
+  const allocations = [];
+  for (const row of rows) {
+    if (remaining <= 0) break;
+    const unsettled = Math.max(0, Number(row.overtimeMinutes || 0) - Number(row.settledOvertimeMinutes || 0));
+    if (unsettled <= 0) continue;
+    const take = Math.min(unsettled, remaining);
+    allocations.push({ id: row.id, settledOvertimeMinutes: Number(row.settledOvertimeMinutes || 0) + take });
+    remaining -= take;
+  }
+  return { allocations, consumedMinutes: minutes - remaining };
+}
+
+// Desconto no banco também sai das horas extras do mês: "Retirar minutos",
+// "Descontar dia(s)" e "Tirar 1 dia de folga" abatem o mesmo valor das extras
+// ainda não quitadas daquele analista (as mais antigas primeiro). Se o desconto
+// for maior que as extras restantes, o card zera e o resto só reduz o saldo,
+// que já era o comportamento do banco. Adicionar minutos não mexe nas extras.
+export async function consumeUnsettledOvertime(client, analystId, minutes, rules = {}) {
+  if (!Number.isSafeInteger(minutes) || minutes <= 0) return { consumedMinutes: 0, allocations: [] };
+  const { rows } = await client.query(
+    `SELECT id,shift_snapshot,entry_time,exit_time,breaks,settled_overtime_minutes
+     FROM attendance WHERE analyst_id=$1 AND status='complete' ORDER BY work_date ASC, updated_at ASC`,
+    [analystId],
+  );
+  const prepared = rows.map((row) => ({
+    id: row.id,
+    overtimeMinutes: settledForAttendanceRow(row, rules).overtimeMinutes,
+    settledOvertimeMinutes: Number(row.settled_overtime_minutes || 0),
+  }));
+  const { allocations, consumedMinutes } = allocateOvertimeConsumption(prepared, minutes);
+  for (const item of allocations) {
+    await client.query('UPDATE attendance SET settled_overtime_minutes=$2 WHERE id=$1', [item.id, item.settledOvertimeMinutes]);
+  }
+  return { consumedMinutes, allocations };
+}
+
 export function currentMonthSaoPaulo(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(now).slice(0, 7);
 }

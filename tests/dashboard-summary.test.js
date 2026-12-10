@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentMonthSaoPaulo, overtimeAndLateMinutes, settledForAttendanceRow, summarizeMonthAttendance } from '../server/services/dashboard-summary.js';
+import { allocateOvertimeConsumption, consumeUnsettledOvertime, currentMonthSaoPaulo, overtimeAndLateMinutes, settledForAttendanceRow, summarizeMonthAttendance } from '../server/services/dashboard-summary.js';
 import { isUnchangedAttendance, normalizeBreaks } from '../server/services/attendance-balance.js';
 
 const e1 = { id: 1, startTime: '08:30', endTime: '18:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 90 }] };
@@ -65,4 +65,47 @@ test('settledForAttendanceRow devolve as extras/atrasos atuais do ponto e 0 para
   assert.deepEqual(settledForAttendanceRow(dia('08:45', '18:30')), { overtimeMinutes: 30, lateMinutes: 15 });
   assert.deepEqual(settledForAttendanceRow(dia('08:30', null)), { overtimeMinutes: 0, lateMinutes: 0 });
   assert.deepEqual(overtimeAndLateMinutes({ components: [{ type: 'overtime', minutes: 30 }, { type: 'late', minutes: -15 }] }), { overtimeMinutes: 30, lateMinutes: 15 });
+});
+
+test('desconto no banco abate as extras mais antigas primeiro e nunca passa do que existe', () => {
+  const rows = [
+    { id: 'a', overtimeMinutes: 30, settledOvertimeMinutes: 0 },
+    { id: 'b', overtimeMinutes: 60, settledOvertimeMinutes: 10 },
+    { id: 'c', overtimeMinutes: 0, settledOvertimeMinutes: 0 },
+  ];
+  assert.deepEqual(allocateOvertimeConsumption(rows, 40), {
+    allocations: [{ id: 'a', settledOvertimeMinutes: 30 }, { id: 'b', settledOvertimeMinutes: 20 }],
+    consumedMinutes: 40,
+  });
+  assert.deepEqual(allocateOvertimeConsumption(rows, 200), {
+    allocations: [{ id: 'a', settledOvertimeMinutes: 30 }, { id: 'b', settledOvertimeMinutes: 60 }],
+    consumedMinutes: 80,
+  });
+  assert.deepEqual(allocateOvertimeConsumption(rows, 0), { allocations: [], consumedMinutes: 0 });
+  assert.deepEqual(allocateOvertimeConsumption(rows, -30), { allocations: [], consumedMinutes: 0 });
+});
+
+test('retirar minutos / descontar dia sai também do card de extras do mês', async () => {
+  const stored = [
+    { ...dia('08:30', '18:30'), id: 'd1', settled_overtime_minutes: 0 },
+    { ...dia('08:30', '19:00'), id: 'd2', settled_overtime_minutes: 0 },
+  ];
+  const client = {
+    async query(sql, params = []) {
+      const s = sql.replace(/\s+/g, ' ').trim();
+      if (s.startsWith('SELECT id,shift_snapshot')) return { rows: stored };
+      if (s.startsWith('UPDATE attendance SET settled_overtime_minutes')) {
+        const row = stored.find((item) => item.id === params[0]);
+        row.settled_overtime_minutes = params[1];
+        return { rows: [] };
+      }
+      throw new Error(`SQL não simulado: ${s.slice(0, 80)}`);
+    },
+  };
+  // 30 + 60 = 90 de extras; tirar 40 do banco abate 30 do dia 1 e 10 do dia 2.
+  assert.deepEqual(await consumeUnsettledOvertime(client, 'ana', 40), { consumedMinutes: 40, allocations: [{ id: 'd1', settledOvertimeMinutes: 30 }, { id: 'd2', settledOvertimeMinutes: 10 }] });
+  assert.equal(summarizeMonthAttendance(stored).overtimeMinutes, 50);
+  // Tirar mais 100 só abate os 50 restantes; o card zera e não negativiza.
+  assert.equal((await consumeUnsettledOvertime(client, 'ana', 100)).consumedMinutes, 50);
+  assert.equal(summarizeMonthAttendance(stored).overtimeMinutes, 0);
 });
