@@ -12,7 +12,7 @@ export function formatMinutes(value) {
   return `${sign}${Math.floor(absolute / 60)}h${String(absolute % 60).padStart(2, '0')}`;
 }
 
-export function formatDaysAndHours(value, dayMinutes = 450) {
+export function formatDaysAndHours(value, dayMinutes = 504) {
   if (!Number.isInteger(value) || !Number.isInteger(dayMinutes) || dayMinutes <= 0) throw new Error('Saldo e valor do dia devem ser minutos inteiros válidos.');
   const sign = value < 0 ? '-' : '';
   const absolute = Math.abs(value);

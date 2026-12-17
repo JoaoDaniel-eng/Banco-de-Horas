@@ -52,8 +52,8 @@ test('desativar crédito de intervalo afeta o saldo líquido, não só a classif
 });
 
 test('converte 17 horas em 2 dias e 2 horas e preserva saldo negativo', () => {
-  assert.equal(formatDaysAndHours(1020), '2 dias e 2 horas');
-  assert.equal(formatDaysAndHours(-1020), '-2 dias e 2 horas');
-  assert.equal(formatDaysAndHours(1350), '3 dias');
+  assert.equal(formatDaysAndHours(1020), '2 dias e 12 min'); // dia = 504 min (8h24)
+  assert.equal(formatDaysAndHours(-1020), '-2 dias e 12 min');
+  assert.equal(formatDaysAndHours(1512), '3 dias');
   assert.equal(formatMinutes(-75), '-1h15');
 });
