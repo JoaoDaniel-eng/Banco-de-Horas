@@ -9,6 +9,7 @@ import { consumeUnsettledOvertime, currentMonthSaoPaulo, settledForAttendanceRow
 import { appVersion } from './services/version.js';
 import { appearanceSchema, normalizeAppearance } from './services/appearance.js';
 import { markDayOff } from './services/day-off.js';
+import { buildExportData, buildWorkbookBuffer } from './services/excel-export.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -321,6 +322,40 @@ api.get('/dashboard/summary', async (req, res) => {
   ]);
   const summary = summarizeMonthAttendance(attendance.rows, settings.rows[0]?.value || {});
   res.json({ month: month.data, overtimeMinutes: summary.overtimeMinutes, lateMinutes: summary.lateMinutes });
+});
+
+// Exportação em Excel do mês: Resumo + uma aba por analista, dia a dia.
+// Geração no servidor com exceljs (já era dependência dos relatórios
+// antigos), para os totais usarem exatamente as mesmas regras da tela e
+// a biblioteca não pesar no bundle do cliente. Rota autenticada como o
+// restante da API (api.use(requireAuth) acima).
+api.get('/export/excel', async (req, res) => {
+  const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).safeParse(req.query.month ?? currentMonthSaoPaulo());
+  if (!month.success) return res.status(400).json({ error: 'validation_error', message: 'Informe o mês no formato AAAA-MM.' });
+  const range = `work_date >= ($1 || '-01')::date AND work_date < (($1 || '-01')::date + interval '1 month')`;
+  const [analysts, schedules, attendance, settings] = await Promise.all([
+    // Ativos + quem tem registro/escala no mês (arquivado depois não some do relatório).
+    pool.query(`SELECT id,name,balance_minutes FROM analysts a
+      WHERE a.archived_at IS NULL
+        OR EXISTS (SELECT 1 FROM attendance at WHERE at.analyst_id=a.id AND at.${range})
+        OR EXISTS (SELECT 1 FROM work_schedules s WHERE s.analyst_id=a.id AND s.${range})
+      ORDER BY a.created_at`, [month.data]),
+    pool.query(`SELECT analyst_id,to_char(work_date,'YYYY-MM-DD') AS work_date,shift_snapshot,is_day_off FROM work_schedules WHERE ${range}`, [month.data]),
+    pool.query(`SELECT analyst_id,to_char(work_date,'YYYY-MM-DD') AS work_date,shift_snapshot,entry_time,exit_time,breaks,status,minutes_worked,daily_balance_minutes,settled_overtime_minutes,settled_late_minutes FROM attendance WHERE ${range}`, [month.data]),
+    pool.query("SELECT value FROM app_settings WHERE key='calculation_rules'"),
+  ]);
+  const data = buildExportData({
+    month: month.data,
+    analysts: analysts.rows,
+    schedules: schedules.rows,
+    attendance: attendance.rows,
+    rules: settings.rows[0]?.value || {},
+  });
+  const buffer = await buildWorkbookBuffer(data);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="time-control-${month.data}.xlsx"`);
+  res.setHeader('Content-Length', buffer.length);
+  res.send(Buffer.from(buffer));
 });
 
 api.get('/settings', async (_req, res) => {
