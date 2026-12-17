@@ -4,6 +4,7 @@ import { attendanceDraftFromRecord, attendanceBreakPayload, plannedLunch, draftA
 import { createAttendanceAutosaver } from './attendance-autosave.js';
 import { minutesLabel } from './formatters.js';
 import { isNewVersionAvailable } from './version-check.js';
+import { appearanceDefaults, isThemePhotoVisible, normalizeAppearance, themeLabels, themePhotos } from '../shared/appearance.js';
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const monthNow = () => today().slice(0, 7);
@@ -21,8 +22,6 @@ const defaultNav = [
   { id: 'schedule', label: 'Escalas', icon: CalendarDays },
   { id: 'personalization', label: 'Personalização', icon: Palette }, { id: 'settings', label: 'Configurações', icon: Settings },
 ];
-
-const themeLabels = { default: 'Padrão', christmas: 'Natal', halloween: 'Halloween', easter: 'Páscoa', 'new-year': 'Ano-Novo', valentines: 'Dia dos Namorados', 'brazil-independence': 'Independência do Brasil' };
 
 async function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
@@ -42,6 +41,23 @@ function Person({ name, initials }) { return <div className="person"><div classN
 function Stat({ label, value, note }) { return <div className="stat surface"><div className="stat-label">{label}</div><div className="stat-value number">{value}</div>{note && <div className="stat-note">{note}</div>}</div>; }
 function Badge({ children, tone = '' }) { return <span className={`badge ${tone}`}><span className="dot" />{children}</span>; }
 function PageHeading({ title, subtitle, eyebrow, children }) { return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{subtitle}</p></div>{children}</div>; }
+// Faixa com a foto do tema. A intensidade controla a opacidade da imagem;
+// o gradiente escuro por cima garante o contraste do título em qualquer tema.
+function ThemeBanner({ theme, photoEnabled, photoOpacity, eyebrow, title, subtitle, children, preview = false }) {
+  const photo = themePhotos[theme] || themePhotos.default;
+  const visible = isThemePhotoVisible({ photoEnabled, photoOpacity });
+  return <section className={`theme-banner ${preview ? 'preview' : ''}`} aria-label={preview ? `Prévia do banner do tema ${themeLabels[theme]}` : undefined}>
+    {visible
+      ? <img className="theme-banner-photo" src={photo.src} alt={photo.alt} style={{ opacity: Number(photoOpacity) / 100 }} loading={preview ? 'lazy' : 'eager'} decoding="async" />
+      : <div className="theme-banner-photo theme-banner-off" role="img" aria-label={`Foto do tema ${themeLabels[theme]} desligada`} />}
+    <div className="theme-banner-shade" aria-hidden="true" />
+    <div className="theme-banner-content">
+      <div><div className="eyebrow theme-banner-eyebrow">{eyebrow}</div><h1>{title}</h1><p>{subtitle}</p></div>
+      {children}
+    </div>
+    {!visible && preview && <span className="theme-banner-off-note">Foto desligada — o Dashboard fica sem a faixa.</span>}
+  </section>;
+}
 function Modal({ title, description, children, onClose, onSubmit, submitLabel = 'Salvar', busy = false, danger = false }) {
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}><section className="modal" role="dialog" aria-modal="true" aria-label={title}><h2>{title}</h2>{description && <p>{description}</p>}{children}{onSubmit && <div className="modal-actions"><Button onClick={onClose}>Cancelar</Button><Button tone={danger ? 'danger' : 'primary'} onClick={onSubmit} disabled={busy}>{busy ? 'Salvando…' : submitLabel}</Button></div>}</section></div>;
 }
@@ -63,10 +79,19 @@ function App() {
   const [dbReady, setDbReady] = useState(true); const [dbMessage, setDbMessage] = useState(''); const [page, setPage] = useState('dashboard');
   const [collapsed, setCollapsed] = useState(localStorage.getItem('tc.sidebar') === 'collapsed'); const [mobileOpen, setMobileOpen] = useState(false);
   const [mode, setMode] = useState(localStorage.getItem('tc.mode') || 'light'); const [theme, setTheme] = useState(localStorage.getItem('tc.theme') || 'default');
-  const [accentColor, setAccentColor] = useState('#146C70'); const [animations, setAnimations] = useState(true); const [snow, setSnow] = useState(false); const [decorationIntensity, setDecorationIntensity] = useState(20);
+  const [accentColor, setAccentColor] = useState(appearanceDefaults.accentColor); const [animations, setAnimations] = useState(true); const [snow, setSnow] = useState(false); const [decorationIntensity, setDecorationIntensity] = useState(appearanceDefaults.decorationIntensity);
+  const [photoEnabled, setPhotoEnabled] = useState(appearanceDefaults.photoEnabled); const [photoOpacity, setPhotoOpacity] = useState(appearanceDefaults.photoOpacity); const [photoPlacement, setPhotoPlacement] = useState(appearanceDefaults.photoPlacement);
   const [toast, setToast] = useState(''); const [refresh, setRefresh] = useState(0); const [logoutBusy, setLogoutBusy] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState(false); const loadedVersionRef = useRef('');
   const notify = useCallback((message) => { setToast(message); window.clearTimeout(window.__tcToast); window.__tcToast = window.setTimeout(() => setToast(''), 3200); }, []);
+  // Appearance antiga (sem foto) ganha os padrões seguros aqui.
+  const applyAppearance = useCallback((appearance) => {
+    const saved = normalizeAppearance(appearance);
+    setMode(saved.colorMode); setTheme(saved.theme);
+    setAccentColor(saved.accentColor); setAnimations(saved.animations);
+    setSnow(saved.snow); setDecorationIntensity(saved.decorationIntensity);
+    setPhotoEnabled(saved.photoEnabled); setPhotoOpacity(saved.photoOpacity); setPhotoPlacement(saved.photoPlacement);
+  }, []);
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.mode = mode; root.dataset.theme = theme; root.dataset.animations = animations ? 'on' : 'off';
@@ -74,8 +99,13 @@ function App() {
     root.style.setProperty('--accent', accentColor);
     root.style.setProperty('--accent-soft', `color-mix(in srgb, ${accentColor}, transparent 88%)`);
     root.style.setProperty('--decoration-opacity', String(Math.max(0, Math.min(100, Number(decorationIntensity))) / 100));
+    // Foto do tema como fundo geral (bem sutil, via CSS) quando escolhida.
+    const photo = themePhotos[theme] || themePhotos.default;
+    root.dataset.photoPlacement = photoEnabled && photoOpacity > 0 ? photoPlacement : 'off';
+    root.style.setProperty('--theme-photo', `url("${photo.src}")`);
+    root.style.setProperty('--photo-opacity', String(Math.max(0, Math.min(100, Number(photoOpacity))) / 100));
     localStorage.setItem('tc.mode', mode); localStorage.setItem('tc.theme', theme);
-  }, [mode, theme, accentColor, animations, snow, decorationIntensity]);
+  }, [mode, theme, accentColor, animations, snow, decorationIntensity, photoEnabled, photoOpacity, photoPlacement]);
   useEffect(() => { localStorage.setItem('tc.sidebar', collapsed ? 'collapsed' : 'expanded'); }, [collapsed]);
   // Aviso de atualização: guarda a versão que estava no ar quando a página
   // carregou e confere a cada minuto (e ao voltar para a aba) se o servidor
@@ -108,11 +138,7 @@ function App() {
         try { appearance = (await api('/settings')).appearance; } catch { /* a sessão ainda pode ser usada se as preferências estiverem indisponíveis */ }
         if (live) {
           setUsername(me.username || 'Gerente');
-          if (appearance) {
-            setMode(appearance.colorMode || 'light'); setTheme(appearance.theme || 'default');
-            setAccentColor(appearance.accentColor || '#146C70'); setAnimations(appearance.animations !== false);
-            setSnow(Boolean(appearance.snow)); setDecorationIntensity(Number(appearance.decorationIntensity ?? 20));
-          }
+          if (appearance) applyAppearance(appearance);
           setSession('authenticated');
         }
       } catch (error) {
@@ -128,9 +154,15 @@ function App() {
     setSession('logged_out'); setUsername(''); setLogoutBusy(false);
   }
   if (session === 'loading') return <div className="loading">Carregando sessão…</div>;
-  if (session === 'logged_out') return <Login csrf={csrf} setCsrf={setCsrf} databaseReady={dbReady} databaseMessage={dbMessage} onLogin={(name) => { setUsername(name); setDbReady(true); setSession('authenticated'); setPage('dashboard'); }} />;
+  if (session === 'logged_out') return <Login csrf={csrf} setCsrf={setCsrf} databaseReady={dbReady} databaseMessage={dbMessage} onLogin={async (name) => {
+    setUsername(name); setDbReady(true); setPage('dashboard');
+    // Login novo (sem sessão anterior) também carrega a aparência salva —
+    // tema, foto e intensidade — em vez de ficar no padrão do navegador.
+    try { const appearance = (await api('/settings')).appearance; if (appearance) applyAppearance(appearance); } catch { /* segue com o visual atual */ }
+    setSession('authenticated');
+  }} />;
   const navItem = defaultNav.find((item) => item.id === page) || defaultNav[0];
-  return <><div className={`mobile-overlay ${mobileOpen ? 'show' : ''}`} onClick={() => setMobileOpen(false)} /><div className={`tc-shell ${collapsed ? 'collapsed' : ''}`}><aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="brand"><span className="brand-mark">TC</span>{!collapsed && <span className="brand-name">Time Control</span>}</div><div className="nav-label">Gestão da equipe</div><nav className="nav-list" aria-label="Navegação principal">{defaultNav.map((item) => { const Icon = item.icon; return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => { setPage(item.id); setMobileOpen(false); }} title={collapsed ? item.label : undefined}><Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{item.label}</span>}</button>; })}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={logout} disabled={logoutBusy} title={collapsed ? 'Sair' : undefined}><LogOut size={17} />{!collapsed && <span>{logoutBusy ? 'Saindo…' : 'Sair'}</span>}</button><button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div></aside><section className="main">{updateAvailable && <button type="button" className="update-banner" onClick={() => window.location.reload()}><RefreshCw size={15} /> Nova atualização disponível — clique aqui para atualizar</button>}<header className="topbar"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><IconButton title="Abrir menu" className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu size={17} /></IconButton><div><div className="top-title">{navItem.label}</div><div className="top-subtitle">Gestão do ponto e do banco de horas</div></div></div><div className="top-actions"><IconButton title={mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>{mode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</IconButton><div className="user-chip"><div className="avatar">{(username || 'G').slice(0, 1).toUpperCase()}</div><span className="user-label" style={{ fontSize: 12 }}>{username}</span></div></div></header><main className="page"><PageContent page={page} notify={notify} refresh={refresh} setRefresh={setRefresh} mode={mode} setMode={setMode} theme={theme} setTheme={setTheme} accentColor={accentColor} setAccentColor={setAccentColor} animations={animations} setAnimations={setAnimations} snow={snow} setSnow={setSnow} decorationIntensity={decorationIntensity} setDecorationIntensity={setDecorationIntensity} /></main></section></div>{toast && <div role="status" style={{ position: 'fixed', bottom: 22, right: 22, zIndex: 30, background: 'var(--ink)', color: 'var(--surface)', borderRadius: 9, padding: '12px 16px', fontSize: 12, boxShadow: 'var(--shadow)' }}>{toast}</div>}</>;
+  return <><div className={`mobile-overlay ${mobileOpen ? 'show' : ''}`} onClick={() => setMobileOpen(false)} /><div className={`tc-shell ${collapsed ? 'collapsed' : ''}`}><aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="brand"><span className="brand-mark">TC</span>{!collapsed && <span className="brand-name">Time Control</span>}</div><div className="nav-label">Gestão da equipe</div><nav className="nav-list" aria-label="Navegação principal">{defaultNav.map((item) => { const Icon = item.icon; return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => { setPage(item.id); setMobileOpen(false); }} title={collapsed ? item.label : undefined}><Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{item.label}</span>}</button>; })}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={logout} disabled={logoutBusy} title={collapsed ? 'Sair' : undefined}><LogOut size={17} />{!collapsed && <span>{logoutBusy ? 'Saindo…' : 'Sair'}</span>}</button><button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div></aside><section className="main">{updateAvailable && <button type="button" className="update-banner" onClick={() => window.location.reload()}><RefreshCw size={15} /> Nova atualização disponível — clique aqui para atualizar</button>}<header className="topbar"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><IconButton title="Abrir menu" className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu size={17} /></IconButton><div><div className="top-title">{navItem.label}</div><div className="top-subtitle">Gestão do ponto e do banco de horas</div></div></div><div className="top-actions"><IconButton title={mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>{mode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</IconButton><div className="user-chip"><div className="avatar">{(username || 'G').slice(0, 1).toUpperCase()}</div><span className="user-label" style={{ fontSize: 12 }}>{username}</span></div></div></header><main className="page"><PageContent page={page} notify={notify} refresh={refresh} setRefresh={setRefresh} mode={mode} setMode={setMode} theme={theme} setTheme={setTheme} accentColor={accentColor} setAccentColor={setAccentColor} animations={animations} setAnimations={setAnimations} snow={snow} setSnow={setSnow} decorationIntensity={decorationIntensity} setDecorationIntensity={setDecorationIntensity} photoEnabled={photoEnabled} setPhotoEnabled={setPhotoEnabled} photoOpacity={photoOpacity} setPhotoOpacity={setPhotoOpacity} photoPlacement={photoPlacement} setPhotoPlacement={setPhotoPlacement} /></main></section></div>{toast && <div role="status" style={{ position: 'fixed', bottom: 22, right: 22, zIndex: 30, background: 'var(--ink)', color: 'var(--surface)', borderRadius: 9, padding: '12px 16px', fontSize: 12, boxShadow: 'var(--shadow)' }}>{toast}</div>}</>;
 }
 
 function PageContent(props) {
@@ -144,13 +176,16 @@ function PageContent(props) {
   return <Dashboard {...props} />;
 }
 
-function Dashboard({ notify, refresh }) {
+function Dashboard({ notify, refresh, theme, photoEnabled, photoOpacity }) {
   const [analysts, setAnalysts] = useState([]); const [summary, setSummary] = useState({ overtimeMinutes: 0, lateMinutes: 0 }); const [attendance, setAttendance] = useState([]); const [error, setError] = useState(''); const [busy, setBusy] = useState(true);
   useEffect(() => { let live = true; setBusy(true); const month = monthNow(); Promise.all([api('/analysts'), api(`/attendance?date=${today()}`), api(`/dashboard/summary?month=${month}`)]).then(([a, t, sm]) => { if (live) { setAnalysts(a); setAttendance(t); setSummary(sm); setError(''); } }).catch((err) => { if (live) setError(err.message); }).finally(() => live && setBusy(false)); return () => { live = false; }; }, [refresh]);
   const stats = useMemo(() => { const positives = analysts.reduce((sum, a) => sum + Math.max(0, Number(a.balanceMinutes)), 0); const negatives = analysts.reduce((sum, a) => sum + Math.min(0, Number(a.balanceMinutes)), 0); return { positives, negatives, extras: Number(summary.overtimeMinutes || 0), lates: Number(summary.lateMinutes || 0) }; }, [analysts, summary]);
   const currentMinute = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).replace(':', ''));
   function statusFor(row) { if (row.is_day_off) return 'Folga'; if (!row.shift_snapshot) return 'Sem escala'; if (!row.entry_time) return currentMinute > Number(row.shift_snapshot.startTime.replace(':', '')) ? 'Registro pendente' : 'Aguardando entrada'; if (row.status === 'complete') return 'Finalizado'; const activeBreak = (row.breaks || []).find((item) => item.startTime && item.endTime && Number(item.startTime.replace(':', '')) <= currentMinute && Number(item.endTime.replace(':', '')) >= currentMinute); return activeBreak ? (activeBreak.key === 'lunch' ? 'Almoço' : 'Intervalo') : 'Trabalhando'; }
-  return <><PageHeading eyebrow="Visão geral" title="Equipe em foco" subtitle="Acompanhe as marcações e os saldos atuais da equipe."><Button onClick={() => window.location.reload()}><RefreshCw size={14} /> Atualizar</Button></PageHeading>{error && <div className="notice">{error}</div>}<div className="stat-grid"><Stat label="Analistas cadastrados" value={busy ? '—' : analysts.length} note="Pessoas ativas" /><Stat label="Trabalhando agora" value={busy ? '—' : attendance.filter((row) => statusFor(row) === 'Trabalhando').length} note="Com marcação aberta" /><Stat label="Saldo positivo atual" value={minutesLabel(stats.positives)} note="Total dos saldos positivos" /><Stat label="Saldo negativo atual" value={minutesLabel(stats.negatives)} note="Total dos saldos negativos" /><Stat label="Horas extras no mês" value={minutesLabel(stats.extras)} note="Do ponto, descontado o que já foi zerado no banco" /><Stat label="Atrasos no mês" value={minutesLabel(stats.lates)} note="Do ponto, descontado o que já foi zerado no banco" /></div><div className="content-grid"><section className="surface section-card"><div className="section-title"><div><h2>Situação de hoje</h2><p>{prettyDate(today())} · estado calculado a partir das marcações</p></div><Clock3 size={17} color="var(--accent)" /></div>{busy ? <div className="loading">Consultando registros…</div> : attendance.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Analista</th><th>Escala</th><th>Entrada</th><th>Situação</th><th>Saldo do dia</th></tr></thead><tbody>{attendance.map((row) => <tr key={row.analyst_id}><td><Person name={row.name} /></td><td className="text-muted">{shiftLabel(row.shift_snapshot)}</td><td className="number">{clock(row.entry_time) || '—'}</td><td><Badge tone={statusFor(row) === 'Registro pendente' ? 'warn' : statusFor(row) === 'Trabalhando' ? 'ok' : ''}>{statusFor(row)}</Badge></td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td></tr>)}</tbody></table></div> : <div className="empty"><strong>Nenhum analista cadastrado</strong>Cadastre a equipe para começar a acompanhar a rotina.</div>}</section><section className="surface section-card"><div className="section-title"><div><h2>Banco por analista</h2><p>Saldo atual de cada pessoa</p></div><BarChart3 size={17} color="var(--accent)" /></div>{analysts.length ? <div className="table-wrap"><table className="data-table" style={{ minWidth: 0 }}><thead><tr><th>Analista</th><th style={{ textAlign: 'right' }}>Saldo</th></tr></thead><tbody>{analysts.map((a) => <tr key={a.id}><td><Person name={a.name} initials={a.initials} /></td><td className={`number ${a.balanceMinutes < 0 ? 'negative' : ''}`} style={{ textAlign: 'right' }}>{minutesLabel(a.balanceMinutes)}</td></tr>)}</tbody></table></div> : <div className="empty">Os saldos aparecem aqui conforme os pontos forem registrados.</div>}</section></div></>;
+  const heading = isThemePhotoVisible({ photoEnabled, photoOpacity })
+    ? <ThemeBanner theme={theme} photoEnabled={photoEnabled} photoOpacity={photoOpacity} eyebrow={`Visão geral · tema ${themeLabels[theme]}`} title="Equipe em foco" subtitle="Acompanhe as marcações e os saldos atuais da equipe."><Button className="btn theme-banner-button" onClick={() => window.location.reload()}><RefreshCw size={14} /> Atualizar</Button></ThemeBanner>
+    : <PageHeading eyebrow="Visão geral" title="Equipe em foco" subtitle="Acompanhe as marcações e os saldos atuais da equipe."><Button onClick={() => window.location.reload()}><RefreshCw size={14} /> Atualizar</Button></PageHeading>;
+  return <>{heading}{error && <div className="notice">{error}</div>}<div className="stat-grid"><Stat label="Analistas cadastrados" value={busy ? '—' : analysts.length} note="Pessoas ativas" /><Stat label="Trabalhando agora" value={busy ? '—' : attendance.filter((row) => statusFor(row) === 'Trabalhando').length} note="Com marcação aberta" /><Stat label="Saldo positivo atual" value={minutesLabel(stats.positives)} note="Total dos saldos positivos" /><Stat label="Saldo negativo atual" value={minutesLabel(stats.negatives)} note="Total dos saldos negativos" /><Stat label="Horas extras no mês" value={minutesLabel(stats.extras)} note="Do ponto, descontado o que já foi zerado no banco" /><Stat label="Atrasos no mês" value={minutesLabel(stats.lates)} note="Do ponto, descontado o que já foi zerado no banco" /></div><div className="content-grid"><section className="surface section-card"><div className="section-title"><div><h2>Situação de hoje</h2><p>{prettyDate(today())} · estado calculado a partir das marcações</p></div><Clock3 size={17} color="var(--accent)" /></div>{busy ? <div className="loading">Consultando registros…</div> : attendance.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Analista</th><th>Escala</th><th>Entrada</th><th>Situação</th><th>Saldo do dia</th></tr></thead><tbody>{attendance.map((row) => <tr key={row.analyst_id}><td><Person name={row.name} /></td><td className="text-muted">{shiftLabel(row.shift_snapshot)}</td><td className="number">{clock(row.entry_time) || '—'}</td><td><Badge tone={statusFor(row) === 'Registro pendente' ? 'warn' : statusFor(row) === 'Trabalhando' ? 'ok' : ''}>{statusFor(row)}</Badge></td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td></tr>)}</tbody></table></div> : <div className="empty"><strong>Nenhum analista cadastrado</strong>Cadastre a equipe para começar a acompanhar a rotina.</div>}</section><section className="surface section-card"><div className="section-title"><div><h2>Banco por analista</h2><p>Saldo atual de cada pessoa</p></div><BarChart3 size={17} color="var(--accent)" /></div>{analysts.length ? <div className="table-wrap"><table className="data-table" style={{ minWidth: 0 }}><thead><tr><th>Analista</th><th style={{ textAlign: 'right' }}>Saldo</th></tr></thead><tbody>{analysts.map((a) => <tr key={a.id}><td><Person name={a.name} initials={a.initials} /></td><td className={`number ${a.balanceMinutes < 0 ? 'negative' : ''}`} style={{ textAlign: 'right' }}>{minutesLabel(a.balanceMinutes)}</td></tr>)}</tbody></table></div> : <div className="empty">Os saldos aparecem aqui conforme os pontos forem registrados.</div>}</section></div></>;
 }
 
 function Analysts({ notify, refresh, setRefresh }) {
@@ -406,16 +441,57 @@ function Shifts({ notify }) {
   return <><PageHeading eyebrow="Horários previstos" title="Escalas" subtitle="Entrada, almoço e saída de cada escala. O almoço é de 1h em cascata: o segundo entra quando o primeiro volta, e o terceiro segue a mesma lógica." />{error && <div className="notice">{error}</div>}<div className="content-grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))' }}>{shifts.map((shift) => { const lunch = lunchOf(shift); const planned = plannedLunch(shift); return <section className="surface section-card" key={shift.id}><div className="section-title"><div><h2>{shift.name}</h2><p>{shift.startTime} – {shift.endTime}</p></div><Clock3 size={16} color="var(--accent)" /></div><div className="stack"><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12 }}><span>Almoço</span><strong>{planned ? `${planned.startTime}–${planned.endTime}` : '—'}{lunch ? ` · ${lunch.plannedMinutes} min` : ''}</strong></div></div><Button style={{ marginTop: 18 }} onClick={() => openEdit(shift)}>Editar escala</Button></section>; })}</div>{editing && <Modal title={`Editar ${editing.name}`} description="Vale para os próximos registros; dias já registrados mantêm os horários da época." onClose={() => setEditing(null)} onSubmit={save} busy={busy}><div className="stack"><div className="field"><label>Nome</label><input className="input" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></div><div className="toolbar"><div className="field"><label>Entrada</label><input type="time" className="input" value={editing.startTime} onChange={(e) => setEditing({ ...editing, startTime: e.target.value })} /></div><div className="field"><label>Saída</label><input type="time" className="input" value={editing.endTime} onChange={(e) => setEditing({ ...editing, endTime: e.target.value })} /></div></div><div className="toolbar"><div className="field"><label>Almoço · saída</label><input type="time" className="input" value={editing.lunchStart} onChange={(e) => setEditing({ ...editing, lunchStart: e.target.value })} /></div><div className="field"><label>Almoço · retorno</label><input type="time" className="input" value={editing.lunchEnd} onChange={(e) => setEditing({ ...editing, lunchEnd: e.target.value })} /></div></div></div></Modal>}</>;
 }
 
-function Personalization({ mode, setMode, theme, setTheme, accentColor, setAccentColor, animations, setAnimations, snow, setSnow, decorationIntensity, setDecorationIntensity, notify }) {
+function Personalization({ mode, setMode, theme, setTheme, accentColor, setAccentColor, animations, setAnimations, snow, setSnow, decorationIntensity, setDecorationIntensity, photoEnabled, setPhotoEnabled, photoOpacity, setPhotoOpacity, photoPlacement, setPhotoPlacement, notify }) {
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
-    const settings = { colorMode: mode, theme, animations, decorationIntensity: Number(decorationIntensity), snow, accentColor };
+    const settings = { colorMode: mode, theme, animations, decorationIntensity: Number(decorationIntensity), snow, accentColor, photoEnabled, photoOpacity: Number(photoOpacity), photoPlacement };
     try { await api('/settings/appearance', { method: 'PUT', csrf: window.__tcCsrf, body: settings }); notify('Personalização salva e aplicada.'); }
     catch (e) { notify(e.message); }
     finally { setBusy(false); }
   }
-  return <><PageHeading eyebrow="Aparência" title="Personalização" subtitle="As alterações visuais são aplicadas imediatamente e salvas para os próximos acessos."><Button tone="primary" onClick={save} disabled={busy}><Check size={14} /> {busy ? 'Salvando…' : 'Salvar preferências'}</Button></PageHeading><div className="content-grid"><section className="surface section-card"><div className="section-title"><div><h2>Modo de exibição</h2><p>Preferência aplicada imediatamente neste navegador.</p></div><Palette size={17} color="var(--accent)" /></div><div className="toolbar"><Button tone={mode === 'light' ? 'primary' : ''} onClick={() => setMode('light')}><Sun size={14} /> Claro</Button><Button tone={mode === 'dark' ? 'primary' : ''} onClick={() => setMode('dark')}><Moon size={14} /> Escuro</Button></div><div className="divider" /><div className="field"><label htmlFor="appearance-theme">Tema comemorativo</label><select id="appearance-theme" className="select" value={theme} onChange={(e) => setTheme(e.target.value)}>{Object.entries(themeLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></div><div className="field" style={{ marginTop: 13 }}><label htmlFor="appearance-accent">Cor de destaque</label><input id="appearance-accent" className="input" type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} style={{ width: 90, padding: 4 }} /></div></section><section className="surface section-card"><div className="section-title"><div><h2>Movimento e decoração</h2><p>As opções não substituem contraste e legibilidade.</p></div></div><div className="stack"><label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={animations} onChange={(e) => setAnimations(e.target.checked)} /> Ativar animações suaves</label><label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={snow} onChange={(e) => setSnow(e.target.checked)} /> Ativar efeito de neve (apenas tema Natal)</label><div className="field"><label htmlFor="decoration-intensity">Intensidade das decorações · {decorationIntensity}%</label><input id="decoration-intensity" type="range" min="0" max="100" value={decorationIntensity} onChange={(e) => setDecorationIntensity(Number(e.target.value))} /></div></div><div className="notice info" style={{ marginTop: 20 }}>A neve aparece quando o tema Natal está selecionado. As preferências são salvas no servidor e carregadas nos próximos acessos.</div></section></div></>;
+  return <><PageHeading eyebrow="Aparência" title="Personalização" subtitle="As alterações visuais são aplicadas imediatamente e salvas para os próximos acessos."><Button tone="primary" onClick={save} disabled={busy}><Check size={14} /> {busy ? 'Salvando…' : 'Salvar preferências'}</Button></PageHeading>
+  <ThemeBanner preview theme={theme} photoEnabled={photoEnabled} photoOpacity={photoOpacity} eyebrow={`Prévia ao vivo · tema ${themeLabels[theme]}`} title="Equipe em foco" subtitle="É assim que a faixa do Dashboard fica com a foto e a intensidade escolhidas." />
+  <section className="surface section-card" style={{ marginBottom: 16 }}>
+    <div className="section-title"><div><h2>Tema comemorativo</h2><p>Toque numa foto para trocar o tema — cores, decoração e a faixa do Dashboard mudam na hora.</p></div><Palette size={17} color="var(--accent)" /></div>
+    <div className="theme-grid" role="group" aria-label="Escolher tema comemorativo">
+      {Object.entries(themeLabels).map(([key, label]) => { const photo = themePhotos[key]; const selected = theme === key; return <button key={key} type="button" className={`theme-card ${selected ? 'selected' : ''}`} aria-pressed={selected} aria-label={`Tema ${label}${selected ? ' (selecionado)' : ''}`} onClick={() => setTheme(key)}>
+        <img src={photo.src} alt={photo.alt} loading="lazy" decoding="async" />
+        <span className="theme-card-label">{label}{selected && <Check size={14} aria-hidden="true" />}</span>
+      </button>; })}
+    </div>
+  </section>
+  <div className="content-grid">
+    <section className="surface section-card">
+      <div className="section-title"><div><h2>Foto do tema</h2><p>Controla a faixa do Dashboard e o fundo geral.</p></div></div>
+      <div className="stack">
+        <label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={photoEnabled} onChange={(e) => setPhotoEnabled(e.target.checked)} /> Mostrar a foto do tema</label>
+        <div className="field"><label htmlFor="photo-placement">Onde a foto aparece</label>
+          <select id="photo-placement" className="select" value={photoPlacement} disabled={!photoEnabled} onChange={(e) => setPhotoPlacement(e.target.value)}>
+            <option value="dashboard">Só na faixa do Dashboard</option>
+            <option value="background">Faixa do Dashboard + fundo geral sutil</option>
+          </select>
+        </div>
+        <div className="field"><label htmlFor="photo-opacity">Intensidade da foto · {photoOpacity}%</label>
+          <input id="photo-opacity" type="range" min="0" max="100" step="1" value={photoOpacity} disabled={!photoEnabled} onChange={(e) => setPhotoOpacity(Number(e.target.value))} />
+        </div>
+        <p className="text-muted" style={{ fontSize: 11, margin: 0, lineHeight: 1.55 }}>Com a foto desligada (ou intensidade em 0%), o Dashboard volta ao título simples. O fundo geral é bem sutil e não fica atrás das tabelas e formulários. No tema Padrão a foto é discreta e também pode ser desligada.</p>
+      </div>
+      <div className="divider" />
+      <div className="section-title"><div><h2>Modo de exibição</h2><p>Preferência aplicada imediatamente neste navegador.</p></div></div>
+      <div className="toolbar"><Button tone={mode === 'light' ? 'primary' : ''} onClick={() => setMode('light')}><Sun size={14} /> Claro</Button><Button tone={mode === 'dark' ? 'primary' : ''} onClick={() => setMode('dark')}><Moon size={14} /> Escuro</Button></div>
+      <div className="field" style={{ marginTop: 13 }}><label htmlFor="appearance-accent">Cor de destaque</label><input id="appearance-accent" className="input" type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} style={{ width: 90, padding: 4 }} /></div>
+    </section>
+    <section className="surface section-card">
+      <div className="section-title"><div><h2>Movimento e decoração</h2><p>As opções não substituem contraste e legibilidade.</p></div></div>
+      <div className="stack">
+        <label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={animations} onChange={(e) => setAnimations(e.target.checked)} /> Ativar animações suaves</label>
+        <label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={snow} onChange={(e) => setSnow(e.target.checked)} /> Ativar efeito de neve (apenas tema Natal)</label>
+        <div className="field"><label htmlFor="decoration-intensity">Intensidade das decorações · {decorationIntensity}%</label><input id="decoration-intensity" type="range" min="0" max="100" value={decorationIntensity} onChange={(e) => setDecorationIntensity(Number(e.target.value))} /></div>
+      </div>
+      <div className="notice info" style={{ marginTop: 20 }}>A neve aparece quando o tema Natal está selecionado. Clique em “Salvar preferências” para guardar tema, foto e intensidade para os próximos acessos.</div>
+    </section>
+  </div></>;
 }
 
 function SettingsPage({ notify, refresh, setRefresh }) {

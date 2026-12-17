@@ -31,3 +31,40 @@ body::after{content:"";display:none;position:fixed;inset:-120px 0 0;z-index:20;p
 :root[data-theme="christmas"][data-snow="on"] body::after{display:block}
 @keyframes tc-snowfall{to{background-position:0 180px}}
 :root[data-animations="off"] *, :root[data-animations="off"] *::before, :root[data-animations="off"] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+
+/* Foto do tema: faixa do Dashboard, miniaturas e fundo geral sutil. */
+.theme-banner{position:relative;overflow:hidden;border-radius:16px;border:1px solid var(--line);box-shadow:var(--shadow);margin-bottom:20px;min-height:168px;display:flex;background:linear-gradient(120deg,#173f42,#146c70)}
+.theme-banner.preview{min-height:150px;margin-bottom:16px}
+.theme-banner-photo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 42%}
+.theme-banner-off{background:linear-gradient(120deg,color-mix(in srgb,var(--accent),black 34%),var(--accent))}
+.theme-banner-shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,22,24,.78) 0%,rgba(8,22,24,.58) 46%,rgba(8,22,24,.14) 78%,rgba(8,22,24,.05) 100%)}
+.theme-banner-content{position:relative;z-index:1;display:flex;align-items:flex-end;justify-content:space-between;gap:18px;width:100%;padding:26px 28px;color:#fff}
+.theme-banner-content h1{font-size:28px;letter-spacing:-.8px;margin:0 0 7px;font-weight:680;text-shadow:0 1px 14px rgba(0,0,0,.35)}
+.theme-banner-content p{margin:0;font-size:13px;line-height:1.55;color:rgba(255,255,255,.92);max-width:560px;text-shadow:0 1px 10px rgba(0,0,0,.35)}
+.theme-banner-eyebrow{color:#bfe8e2}
+.theme-banner-button{background:rgba(255,255,255,.94);border-color:transparent;color:#173f42;flex:0 0 auto}
+.theme-banner-button:hover{background:#fff}
+.theme-banner-off-note{position:absolute;z-index:1;right:14px;bottom:12px;font-size:11px;color:rgba(255,255,255,.92);background:rgba(8,22,24,.55);border-radius:20px;padding:5px 10px}
+.theme-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:12px}
+.theme-card{padding:0;border:2px solid var(--line);border-radius:13px;overflow:hidden;background:var(--surface);color:var(--ink);text-align:left;display:grid;transition:border-color .14s,transform .14s}
+.theme-card:hover{border-color:color-mix(in srgb,var(--accent),var(--line) 35%)}
+.theme-card.selected{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.theme-card img{width:100%;aspect-ratio:16/7;object-fit:cover;display:block}
+.theme-card-label{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;font-size:12px;font-weight:600}
+.theme-card.selected .theme-card-label{color:var(--accent)}
+/* Fundo geral: foto fixa atrás de tudo, bem apagada; superfícies seguem
+   opacas, então tabelas e formulários não perdem legibilidade. */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:0;background-image:var(--theme-photo,none);background-size:cover;background-position:center;transition:opacity .25s ease}
+:root[data-photo-placement="background"] body::before{opacity:calc(var(--photo-opacity,.65)*.16)}
+@media(max-width:560px){
+  .theme-banner{min-height:150px;border-radius:14px}
+  .theme-banner-content{padding:20px 18px;align-items:flex-start;flex-direction:column}
+  .theme-banner-content h1{font-size:23px}
+  .theme-banner-shade{background:linear-gradient(180deg,rgba(8,22,24,.72),rgba(8,22,24,.42) 70%,rgba(8,22,24,.22))}
+  .theme-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .theme-card-label{font-size:11px;padding:8px 9px}
+}
+@media print{.theme-banner{box-shadow:none}.theme-banner-photo{display:none}body::before{display:none}}
+/* Tabelas largas rolam dentro do card, sem empurrar a página no mobile. */
+.content-grid>*{min-width:0}
+.table-wrap{max-width:100%}

@@ -7,6 +7,7 @@ import { isUnchangedAttendance, normalizeBreaks, recordAttendanceBalance } from 
 import { claimRequestKey } from './services/request-deduplication.js';
 import { consumeUnsettledOvertime, currentMonthSaoPaulo, settledForAttendanceRow, summarizeMonthAttendance } from './services/dashboard-summary.js';
 import { appVersion } from './services/version.js';
+import { appearanceSchema, normalizeAppearance } from './services/appearance.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -313,7 +314,8 @@ api.get('/dashboard/summary', async (req, res) => {
 
 api.get('/settings', async (_req, res) => {
   const { rows } = await pool.query('SELECT key,value,updated_at FROM app_settings ORDER BY key');
-  res.json(Object.fromEntries(rows.map((row) => [row.key, row.value])));
+  // Appearance antiga (sem os campos de foto) volta completa com os padrões.
+  res.json(Object.fromEntries(rows.map((row) => [row.key, row.key === 'appearance' ? normalizeAppearance(row.value) : row.value])));
 });
 
 api.put('/settings/calculation_rules', async (req, res) => {
@@ -324,7 +326,7 @@ api.put('/settings/calculation_rules', async (req, res) => {
 });
 
 api.put('/settings/appearance', async (req, res) => {
-  const body = z.object({ colorMode: z.enum(['light','dark']), theme: z.enum(['default','christmas','halloween','easter','new-year','valentines','brazil-independence']), animations: z.boolean(), decorationIntensity: z.number().int().min(0).max(100), snow: z.boolean(), accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/) }).safeParse(req.body);
+  const body = appearanceSchema.safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: 'validation_error', message: 'Preferências de aparência inválidas.' });
   const { rows } = await pool.query("INSERT INTO app_settings(key,value,updated_at) VALUES('appearance',$1::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now() RETURNING value", [JSON.stringify(body.data)]);
   res.json(rows[0].value);
