@@ -18,6 +18,22 @@ export function plannedLunch(shift = {}) {
 const timeValue = (value) => value ? String(value).slice(0, 5) : '';
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
+// Horários previstos salvam sozinhos ao escolher a escala e ao abrir o ponto
+// de um dia que já tem escala atribuída — mas só para hoje e dias passados.
+// Navegar por uma data futura apenas atribui/mostra a escala: lançar ponto e
+// saldo de um dia que ainda não aconteceu seria adiantar o banco de horas.
+export function shouldAutoSaveScheduled(date, todayDate) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date || '') && /^\d{4}-\d{2}-\d{2}$/.test(todayDate || '') && date <= todayDate;
+}
+
+// Linhas cujo ponto previsto deve ser gravado ao carregar o dia: escala
+// atribuída, nenhum ponto salvo ainda, sem rascunho digitado em cache
+// (esse já tem seu próprio salvamento) e data não futura.
+export function scheduledRowsToAutoSave(rows = [], drafts = {}, cached = {}, date, todayDate) {
+  if (!shouldAutoSaveScheduled(date, todayDate)) return [];
+  return rows.filter((row) => !row.attendance_id && !row.is_day_off && drafts[row.analyst_id]?.scheduledFill && !cached[row.analyst_id]);
+}
+
 // Rascunho dos intervalos: só o que foi salvo ou digitado. Nada é copiado da escala automaticamente.
 export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts = {}) {
   return Object.fromEntries(plans.map((plan) => {
@@ -37,7 +53,9 @@ export function attendanceDraftFromRecord(row, templates = [], cached = {}) {
   // intervalos antigos); dia novo usa o modelo atual da escala.
   const template = templates.find((item) => String(item.id) === String(templateId));
   const shift = row.attendance_id ? (row.shift_snapshot || template) : (template || row.shift_snapshot);
-  // Dia ainda sem ponto salvo e sem nada digitado: já vem com os horários previstos (editáveis), marcado como "não salvo".
+  // Dia ainda sem ponto salvo e sem nada digitado: já vem com os horários
+  // previstos (editáveis). scheduledFill marca esse preenchimento para a tela
+  // salvar sozinha (hoje/passado) ou só atribuir a escala (data futura).
   if (!row.attendance_id && shift && Object.keys(cached).length === 0) {
     return { shiftTemplateId: templateId ? String(templateId) : '', ...scheduledDraft(shift), scheduledFill: true };
   }

@@ -323,5 +323,15 @@ api.put('/settings/calculation_rules', async (req, res) => {
   res.json(rows[0].value);
 });
 
+api.put('/settings/appearance', async (req, res) => {
+  const body = z.object({ colorMode: z.enum(['light','dark']), theme: z.enum(['default','christmas','halloween','easter','new-year','valentines','brazil-independence']), animations: z.boolean(), decorationIntensity: z.number().int().min(0).max(100), snow: z.boolean(), accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/) }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: 'validation_error', message: 'Preferências de aparência inválidas.' });
+  const { rows } = await pool.query("INSERT INTO app_settings(key,value,updated_at) VALUES('appearance',$1::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now() RETURNING value", [JSON.stringify(body.data)]);
+  res.json(rows[0].value);
+});
 
 
+api.get('/backup-runs', async (_req, res) => {
+  const { rows } = await pool.query('SELECT id,started_at,finished_at,status,object_key,checksum_sha256,size_bytes,message FROM backup_runs ORDER BY started_at DESC LIMIT 100');
+  res.json({ items: rows });
+});

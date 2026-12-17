@@ -13,7 +13,7 @@ test('omite horários vazios das pausas para passar a validação HH:mm do servi
   assert.equal(JSON.stringify(result).includes('"startTime":""'), false);
 });
 
-test('dia sem ponto salvo abre com entrada, saída e almoço previstos já preenchidos e marcado como não salvo', () => {
+test('dia sem ponto salvo abre com entrada, saída e almoço previstos já preenchidos para salvar sozinho', () => {
   assert.deepEqual(attendanceDraftFromRecord(novoDia, [e1]), {
     shiftTemplateId: '1', entryTime: '08:36', exitTime: '18:00',
     breaks: { lunch: { startTime: '11:00', endTime: '12:00', skipped: false } }, scheduledFill: true,
@@ -50,7 +50,7 @@ test('rascunho já digitado (cache) não é sobrescrito pelos horários previsto
   assert.deepEqual([draft.entryTime, draft.exitTime, draft.scheduledFill], ['09:00', '', undefined]);
 });
 
-test('"Usar horários previstos" preenche entrada, saída e almoço padrão', () => {
+test('"Usar horários previstos" preenche entrada, saída e almoço padrão para salvar de novo', () => {
   assert.deepEqual(scheduledDraft(e1), { entryTime: '08:36', exitTime: '18:00', breaks: { lunch: { startTime: '11:00', endTime: '12:00', skipped: false } } });
   assert.equal(calc(scheduledDraft(e1)).dailyBalanceMinutes, 0);
   assert.deepEqual(scheduledDraft({ startTime: '10:36', endTime: '20:00', breaks: [{ key: 'lunch', label: 'Almoço', plannedMinutes: 60 }] }), { entryTime: '10:36', exitTime: '20:00', breaks: { lunch: { startTime: '13:00', endTime: '14:00', skipped: false } } });

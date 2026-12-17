@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, BarChart3, CalendarDays, Check, Clock3, Home, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Settings, Sun, Users, Wallet } from 'lucide-react';
-import { attendanceDraftFromRecord, attendanceBreakPayload, plannedLunch, draftAfterShiftChange, scheduledDraft } from './attendance-payload.js';
+import { ArrowDown, BarChart3, CalendarDays, Check, Clock3, Home, LogOut, Menu, Moon, Palette, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Settings, Sun, Users, Wallet } from 'lucide-react';
+import { attendanceDraftFromRecord, attendanceBreakPayload, plannedLunch, draftAfterShiftChange, scheduledDraft, scheduledRowsToAutoSave, shouldAutoSaveScheduled } from './attendance-payload.js';
 import { createAttendanceAutosaver } from './attendance-autosave.js';
 import { minutesLabel } from './formatters.js';
 import { isNewVersionAvailable } from './version-check.js';
@@ -10,16 +10,19 @@ const monthNow = () => today().slice(0, 7);
 const prettyDate = (date) => date ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${date}T12:00:00Z`)) : '—';
 const clock = (value) => value ? String(value).slice(0, 5) : '';
 const shiftLabel = (shift) => shift ? `${shift.name} · ${shift.startTime}–${shift.endTime}` : 'Sem escala';
-// Interface enxuta: só o núcleo — ponto, banco, analistas, escalas e
-// configurações. Calendário, relatórios, temas e backups saíram da tela
+// Interface enxuta no dia a dia — ponto, banco, analistas e escalas —
+// com as Configurações e a Personalização completas do Time Control
+// antigo. Calendário de escalas e relatórios continuam fora da tela
 // (os dados históricos continuam no banco, sem serem apagados).
 const defaultNav = [
   { id: 'dashboard', label: 'Dashboard', icon: Home },
   { id: 'attendance', label: 'Controle de ponto', icon: Clock3 },
   { id: 'bank', label: 'Banco de horas', icon: Wallet }, { id: 'analysts', label: 'Analistas', icon: Users },
   { id: 'schedule', label: 'Escalas', icon: CalendarDays },
-  { id: 'settings', label: 'Configurações', icon: Settings },
+  { id: 'personalization', label: 'Personalização', icon: Palette }, { id: 'settings', label: 'Configurações', icon: Settings },
 ];
+
+const themeLabels = { default: 'Padrão', christmas: 'Natal', halloween: 'Halloween', easter: 'Páscoa', 'new-year': 'Ano-Novo', valentines: 'Dia dos Namorados', 'brazil-independence': 'Independência do Brasil' };
 
 async function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
@@ -59,14 +62,20 @@ function App() {
   const [session, setSession] = useState('loading'); const [username, setUsername] = useState(''); const [csrf, setCsrf] = useState('');
   const [dbReady, setDbReady] = useState(true); const [dbMessage, setDbMessage] = useState(''); const [page, setPage] = useState('dashboard');
   const [collapsed, setCollapsed] = useState(localStorage.getItem('tc.sidebar') === 'collapsed'); const [mobileOpen, setMobileOpen] = useState(false);
-  const [mode, setMode] = useState(localStorage.getItem('tc.mode') || 'light');
+  const [mode, setMode] = useState(localStorage.getItem('tc.mode') || 'light'); const [theme, setTheme] = useState(localStorage.getItem('tc.theme') || 'default');
+  const [accentColor, setAccentColor] = useState('#146C70'); const [animations, setAnimations] = useState(true); const [snow, setSnow] = useState(false); const [decorationIntensity, setDecorationIntensity] = useState(20);
   const [toast, setToast] = useState(''); const [refresh, setRefresh] = useState(0); const [logoutBusy, setLogoutBusy] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState(false); const loadedVersionRef = useRef('');
   const notify = useCallback((message) => { setToast(message); window.clearTimeout(window.__tcToast); window.__tcToast = window.setTimeout(() => setToast(''), 3200); }, []);
   useEffect(() => {
-    document.documentElement.dataset.mode = mode;
-    localStorage.setItem('tc.mode', mode);
-  }, [mode]);
+    const root = document.documentElement;
+    root.dataset.mode = mode; root.dataset.theme = theme; root.dataset.animations = animations ? 'on' : 'off';
+    root.dataset.snow = snow && theme === 'christmas' && decorationIntensity > 0 ? 'on' : 'off';
+    root.style.setProperty('--accent', accentColor);
+    root.style.setProperty('--accent-soft', `color-mix(in srgb, ${accentColor}, transparent 88%)`);
+    root.style.setProperty('--decoration-opacity', String(Math.max(0, Math.min(100, Number(decorationIntensity))) / 100));
+    localStorage.setItem('tc.mode', mode); localStorage.setItem('tc.theme', theme);
+  }, [mode, theme, accentColor, animations, snow, decorationIntensity]);
   useEffect(() => { localStorage.setItem('tc.sidebar', collapsed ? 'collapsed' : 'expanded'); }, [collapsed]);
   // Aviso de atualização: guarda a versão que estava no ar quando a página
   // carregou e confere a cada minuto (e ao voltar para a aba) se o servidor
@@ -95,7 +104,17 @@ function App() {
       try {
         const token = await api('/auth/csrf'); if (!live) return; setCsrf(token.token); window.__tcCsrf = token.token;
         const me = await api('/me');
-        if (live) { setUsername(me.username || 'Gerente'); setSession('authenticated'); }
+        let appearance = null;
+        try { appearance = (await api('/settings')).appearance; } catch { /* a sessão ainda pode ser usada se as preferências estiverem indisponíveis */ }
+        if (live) {
+          setUsername(me.username || 'Gerente');
+          if (appearance) {
+            setMode(appearance.colorMode || 'light'); setTheme(appearance.theme || 'default');
+            setAccentColor(appearance.accentColor || '#146C70'); setAnimations(appearance.animations !== false);
+            setSnow(Boolean(appearance.snow)); setDecorationIntensity(Number(appearance.decorationIntensity ?? 20));
+          }
+          setSession('authenticated');
+        }
       } catch (error) {
         if (!live) return;
         if (error.status === 503) { setDbReady(false); setDbMessage(error.code === 'database_not_configured' ? 'Preview ativo sem DATABASE_URL. Configure o Neon para habilitar persistência e login.' : 'Não foi possível conectar ao banco. Confira DATABASE_URL e o status do Neon.'); setSession('logged_out'); }
@@ -111,7 +130,7 @@ function App() {
   if (session === 'loading') return <div className="loading">Carregando sessão…</div>;
   if (session === 'logged_out') return <Login csrf={csrf} setCsrf={setCsrf} databaseReady={dbReady} databaseMessage={dbMessage} onLogin={(name) => { setUsername(name); setDbReady(true); setSession('authenticated'); setPage('dashboard'); }} />;
   const navItem = defaultNav.find((item) => item.id === page) || defaultNav[0];
-  return <><div className={`mobile-overlay ${mobileOpen ? 'show' : ''}`} onClick={() => setMobileOpen(false)} /><div className={`tc-shell ${collapsed ? 'collapsed' : ''}`}><aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="brand"><span className="brand-mark">TC</span>{!collapsed && <span className="brand-name">Time Control</span>}</div><div className="nav-label">Gestão da equipe</div><nav className="nav-list" aria-label="Navegação principal">{defaultNav.map((item) => { const Icon = item.icon; return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => { setPage(item.id); setMobileOpen(false); }} title={collapsed ? item.label : undefined}><Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{item.label}</span>}</button>; })}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={logout} disabled={logoutBusy} title={collapsed ? 'Sair' : undefined}><LogOut size={17} />{!collapsed && <span>{logoutBusy ? 'Saindo…' : 'Sair'}</span>}</button><button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div></aside><section className="main">{updateAvailable && <button type="button" className="update-banner" onClick={() => window.location.reload()}><RefreshCw size={15} /> Nova atualização disponível — clique aqui para atualizar</button>}<header className="topbar"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><IconButton title="Abrir menu" className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu size={17} /></IconButton><div><div className="top-title">{navItem.label}</div><div className="top-subtitle">Gestão do ponto e do banco de horas</div></div></div><div className="top-actions"><IconButton title={mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>{mode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</IconButton><div className="user-chip"><div className="avatar">{(username || 'G').slice(0, 1).toUpperCase()}</div><span className="user-label" style={{ fontSize: 12 }}>{username}</span></div></div></header><main className="page"><PageContent page={page} notify={notify} refresh={refresh} setRefresh={setRefresh} /></main></section></div>{toast && <div role="status" style={{ position: 'fixed', bottom: 22, right: 22, zIndex: 30, background: 'var(--ink)', color: 'var(--surface)', borderRadius: 9, padding: '12px 16px', fontSize: 12, boxShadow: 'var(--shadow)' }}>{toast}</div>}</>;
+  return <><div className={`mobile-overlay ${mobileOpen ? 'show' : ''}`} onClick={() => setMobileOpen(false)} /><div className={`tc-shell ${collapsed ? 'collapsed' : ''}`}><aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="brand"><span className="brand-mark">TC</span>{!collapsed && <span className="brand-name">Time Control</span>}</div><div className="nav-label">Gestão da equipe</div><nav className="nav-list" aria-label="Navegação principal">{defaultNav.map((item) => { const Icon = item.icon; return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => { setPage(item.id); setMobileOpen(false); }} title={collapsed ? item.label : undefined}><Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{item.label}</span>}</button>; })}</nav><div className="sidebar-bottom"><button className="nav-item" onClick={logout} disabled={logoutBusy} title={collapsed ? 'Sair' : undefined}><LogOut size={17} />{!collapsed && <span>{logoutBusy ? 'Saindo…' : 'Sair'}</span>}</button><button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div></aside><section className="main">{updateAvailable && <button type="button" className="update-banner" onClick={() => window.location.reload()}><RefreshCw size={15} /> Nova atualização disponível — clique aqui para atualizar</button>}<header className="topbar"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><IconButton title="Abrir menu" className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu size={17} /></IconButton><div><div className="top-title">{navItem.label}</div><div className="top-subtitle">Gestão do ponto e do banco de horas</div></div></div><div className="top-actions"><IconButton title={mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>{mode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</IconButton><div className="user-chip"><div className="avatar">{(username || 'G').slice(0, 1).toUpperCase()}</div><span className="user-label" style={{ fontSize: 12 }}>{username}</span></div></div></header><main className="page"><PageContent page={page} notify={notify} refresh={refresh} setRefresh={setRefresh} mode={mode} setMode={setMode} theme={theme} setTheme={setTheme} accentColor={accentColor} setAccentColor={setAccentColor} animations={animations} setAnimations={setAnimations} snow={snow} setSnow={setSnow} decorationIntensity={decorationIntensity} setDecorationIntensity={setDecorationIntensity} /></main></section></div>{toast && <div role="status" style={{ position: 'fixed', bottom: 22, right: 22, zIndex: 30, background: 'var(--ink)', color: 'var(--surface)', borderRadius: 9, padding: '12px 16px', fontSize: 12, boxShadow: 'var(--shadow)' }}>{toast}</div>}</>;
 }
 
 function PageContent(props) {
@@ -119,6 +138,7 @@ function PageContent(props) {
   if (props.page === 'analysts') return <Analysts {...props} />;
   if (props.page === 'bank') return <Bank {...props} />;
   if (props.page === 'schedule') return <Shifts {...props} />;
+  if (props.page === 'personalization') return <Personalization {...props} />;
   if (props.page === 'settings') return <SettingsPage {...props} />;
   if (props.page === 'attendance') return <Attendance {...props} />;
   return <Dashboard {...props} />;
@@ -197,12 +217,14 @@ function Attendance({ notify, setRefresh }) {
       },
     };
   }
-  function queueAttendanceSave(row, draft, forDate = dateRef.current, templates = shiftsRef.current) {
+  function queueAttendanceSave(row, draft, forDate = dateRef.current, templates = shiftsRef.current, { immediate = false } = {}) {
     const payload = makePayload(row, draft, forDate, templates);
     if (!payload || !autosaverRef.current) return;
     const key = `${forDate}:${row.analyst_id}`;
     const version = autosaverRef.current.schedule(key, payload);
     latestVersionRef.current.set(key, version);
+    // Previstos salvam na hora, sem esperar o debounce das digitações.
+    if (immediate) autosaverRef.current.flush(key);
   }
   const autosaverRef = useRef(null);
   if (!autosaverRef.current) {
@@ -242,6 +264,13 @@ function Attendance({ notify, setRefresh }) {
         if (!cachedDraft) continue;
         const row = data.find((item) => item.analyst_id === analystId);
         if (row) queueAttendanceSave(row, nextDrafts[analystId], requestedDate, templates);
+      }
+      // Quem já tinha escala atribuída e estava só com os previstos na tela
+      // (o antigo "Previstos, ainda não salvos") agora grava sozinho ao abrir
+      // o ponto — hoje e dias passados; data futura não lança ponto/saldo.
+      for (const row of scheduledRowsToAutoSave(data, nextDrafts, cached, requestedDate, today())) {
+        storeCachedDraft(requestedDate, row.analyst_id, nextDrafts[row.analyst_id]);
+        queueAttendanceSave(row, nextDrafts[row.analyst_id], requestedDate, templates, { immediate: true });
       }
     } catch (loadError) {
       if (dateRef.current === requestedDate) setError(loadError.message);
@@ -293,9 +322,13 @@ function Attendance({ notify, setRefresh }) {
     draftsRef.current = next; setDrafts(next);
     setSaveStates((current) => { const updated = { ...current }; delete updated[row.analyst_id]; return updated; });
     setScheduleStates((current) => { const updated = { ...current }; delete updated[row.analyst_id]; return updated; });
-    if (row.attendance_id || hasPendingMark) {
+    // Escolher a escala já salva os horários previstos e o saldo entra no
+    // banco (o PUT do ponto também grava a atribuição da escala). Só em data
+    // futura sem ponto gravado é que fica apenas a atribuição, para não
+    // lançar ponto/saldo de um dia que ainda não aconteceu.
+    if (row.attendance_id || hasPendingMark || shouldAutoSaveScheduled(dateRef.current, today())) {
       storeCachedDraft(dateRef.current, row.analyst_id, nextDraft);
-      queueAttendanceSave(row, nextDraft, dateRef.current, shiftsRef.current);
+      queueAttendanceSave(row, nextDraft, dateRef.current, shiftsRef.current, { immediate: true });
     } else void saveSchedule(row, shift);
   }
 
@@ -308,17 +341,7 @@ function Attendance({ notify, setRefresh }) {
     draftsRef.current = next; setDrafts(next);
     setSaveStates((current) => { const updated = { ...current }; delete updated[row.analyst_id]; return updated; });
     storeCachedDraft(dateRef.current, row.analyst_id, nextDraft);
-    queueAttendanceSave(rowsRef.current.find((item) => item.analyst_id === row.analyst_id) || row, nextDraft, dateRef.current, shiftsRef.current);
-  }
-
-  function confirmScheduled(row) {
-    const previous = draftsRef.current[row.analyst_id];
-    if (!previous) return;
-    const nextDraft = { ...previous, scheduledFill: false };
-    const next = { ...draftsRef.current, [row.analyst_id]: nextDraft };
-    draftsRef.current = next; setDrafts(next);
-    storeCachedDraft(dateRef.current, row.analyst_id, nextDraft);
-    queueAttendanceSave(rowsRef.current.find((item) => item.analyst_id === row.analyst_id) || row, nextDraft, dateRef.current, shiftsRef.current);
+    queueAttendanceSave(rowsRef.current.find((item) => item.analyst_id === row.analyst_id) || row, nextDraft, dateRef.current, shiftsRef.current, { immediate: true });
   }
 
   const displayRows = rows.map((row) => {
@@ -330,10 +353,10 @@ function Attendance({ notify, setRefresh }) {
     const draft = drafts[row.analyst_id]; const shift = row.shift_snapshot; const plan = shift?.breaks || [];
     const br = (key) => draft?.breaks?.[key] || {}; const hasLunch = plan.some((item) => item.key === 'lunch'); const inputDisabled = !shift;
     const saveState = saveStates[row.analyst_id]; const scheduleState = scheduleStates[row.analyst_id];
-    const statusText = saveState?.status === 'waiting' ? 'Salvando em instantes…' : saveState?.status === 'saving' ? 'Salvando…' : saveState?.status === 'saved' ? 'Salvo automaticamente' : saveState?.status === 'error' ? (saveState.httpStatus === 422 ? saveState.message : 'Falha ao salvar') : draft?.scheduledFill && !saveState && scheduleState !== 'error' ? 'Previstos, ainda não salvos' : scheduleState === 'saving' ? 'Salvando escala…' : scheduleState === 'saved' ? 'Escala salva' : scheduleState === 'error' ? 'Falha ao salvar escala' : 'Altere um horário para atualizar';
+    const statusText = saveState?.status === 'waiting' ? 'Salvando em instantes…' : saveState?.status === 'saving' ? 'Salvando…' : saveState?.status === 'saved' ? 'Salvo automaticamente' : saveState?.status === 'error' ? (saveState.httpStatus === 422 ? saveState.message : 'Falha ao salvar') : draft?.scheduledFill && !saveState && scheduleState !== 'error' ? (shouldAutoSaveScheduled(date, today()) ? 'Salvando previstos…' : 'Escala atribuída — salva no dia') : scheduleState === 'saving' ? 'Salvando escala…' : scheduleState === 'saved' ? 'Escala salva' : scheduleState === 'error' ? 'Falha ao salvar escala' : 'Altere um horário para atualizar';
     const retryKey = `${date}:${row.analyst_id}`;
-    return <tr key={row.analyst_id}><td><Person name={row.name} /></td><td><select aria-label={`Escala de ${row.name}`} className="select table-input" value={draft?.shiftTemplateId || ''} onChange={(event) => chooseShift(row, event.target.value)}><option value="" disabled={Boolean(draft?.shiftTemplateId)}>Selecione escala</option>{shifts.map((item) => <option value={item.id} key={item.id} disabled={item.active === false}>{item.name}{item.active === false ? ' · inativa' : ''} · {item.startTime}–{item.endTime}</option>)}</select></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.entryTime || ''} onChange={(event) => change(row.analyst_id, 'entryTime', event.target.value)} />{shift && !draft?.entryTime && <div className="time-hint">previsto {shift.startTime}</div>}</td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').startTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'startTime')} />{hasLunch && !br('lunch').startTime && plannedLunch(shift) && <div className="time-hint">previsto {plannedLunch(shift).startTime}</div>}</td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').endTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'endTime')} />{hasLunch && !br('lunch').endTime && plannedLunch(shift) && <div className="time-hint">previsto {plannedLunch(shift).endTime}</div>}</td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.exitTime || ''} onChange={(event) => change(row.analyst_id, 'exitTime', event.target.value)} />{shift && !draft?.exitTime && <div className="time-hint">previsto {shift.endTime}</div>}</td><td className="number">{row.minutes_worked == null ? '—' : minutesLabel(row.minutes_worked)}</td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td><td><Badge tone={row.status === 'complete' ? 'ok' : 'warn'}>{row.status === 'complete' ? 'Completo' : 'Pendente'}</Badge></td><td><div className={`autosave-status ${saveState?.status === 'error' || scheduleState === 'error' ? 'error' : ''}`} role="status">{statusText}{saveState?.status === 'error' && saveState.httpStatus !== 422 && <button className="autosave-retry" onClick={() => autosaverRef.current?.retry(retryKey)}>Tentar novamente</button>}{draft?.scheduledFill && shift && <button className="autosave-retry" onClick={() => confirmScheduled(row)}>Confirmar horários</button>}{shift && !draft?.entryTime && !draft?.exitTime && <button className="autosave-retry" onClick={() => applyScheduled(row)}>Usar horários previstos</button>}{scheduleState === 'error' && <button className="autosave-retry" onClick={() => { const selected = shiftsRef.current.find((item) => String(item.id) === String(draftsRef.current[row.analyst_id]?.shiftTemplateId)); if (selected) void saveSchedule(row, selected); }}>Tentar novamente</button>}</div></td></tr>;
-  })}</tbody></table></div> : <div className="empty"><strong>Nenhum analista ativo para esta data</strong>Cadastre pessoas para começar a registrar ponto.</div>}<div className="notice info" style={{ marginTop: 14 }}>Ao escolher a escala, entrada, almoço e saída previstos já vêm preenchidos e podem ser alterados. Eles só são gravados quando você altera um horário ou clica em \"Confirmar horários\" (até lá aparecem como \"Previstos, ainda não salvos\"). Cada alteração é salva automaticamente após uma breve pausa; marcações incompletas ficam pendentes. Se apagar uma marcação, o efeito anterior é compensado no banco de horas.</div></section></>;
+    return <tr key={row.analyst_id}><td><Person name={row.name} /></td><td><select aria-label={`Escala de ${row.name}`} className="select table-input" value={draft?.shiftTemplateId || ''} onChange={(event) => chooseShift(row, event.target.value)}><option value="" disabled={Boolean(draft?.shiftTemplateId)}>Selecione escala</option>{shifts.map((item) => <option value={item.id} key={item.id} disabled={item.active === false}>{item.name}{item.active === false ? ' · inativa' : ''} · {item.startTime}–{item.endTime}</option>)}</select></td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.entryTime || ''} onChange={(event) => change(row.analyst_id, 'entryTime', event.target.value)} />{shift && !draft?.entryTime && <div className="time-hint">previsto {shift.startTime}</div>}</td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').startTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'startTime')} />{hasLunch && !br('lunch').startTime && plannedLunch(shift) && <div className="time-hint">previsto {plannedLunch(shift).startTime}</div>}</td><td><input type="time" className="input table-input" disabled={inputDisabled || !hasLunch} value={br('lunch').endTime || ''} onChange={(event) => change(row.analyst_id, '', event.target.value, 'lunch', 'endTime')} />{hasLunch && !br('lunch').endTime && plannedLunch(shift) && <div className="time-hint">previsto {plannedLunch(shift).endTime}</div>}</td><td><input type="time" className="input table-input" disabled={inputDisabled} value={draft?.exitTime || ''} onChange={(event) => change(row.analyst_id, 'exitTime', event.target.value)} />{shift && !draft?.exitTime && <div className="time-hint">previsto {shift.endTime}</div>}</td><td className="number">{row.minutes_worked == null ? '—' : minutesLabel(row.minutes_worked)}</td><td className="number">{row.daily_balance_minutes == null ? '—' : minutesLabel(row.daily_balance_minutes)}</td><td><Badge tone={row.status === 'complete' ? 'ok' : 'warn'}>{row.status === 'complete' ? 'Completo' : 'Pendente'}</Badge></td><td><div className={`autosave-status ${saveState?.status === 'error' || scheduleState === 'error' ? 'error' : ''}`} role="status">{statusText}{saveState?.status === 'error' && saveState.httpStatus !== 422 && <button className="autosave-retry" onClick={() => autosaverRef.current?.retry(retryKey)}>Tentar novamente</button>}{shift && !draft?.entryTime && !draft?.exitTime && shouldAutoSaveScheduled(date, today()) && <button className="autosave-retry" onClick={() => applyScheduled(row)}>Usar horários previstos</button>}{scheduleState === 'error' && <button className="autosave-retry" onClick={() => { const selected = shiftsRef.current.find((item) => String(item.id) === String(draftsRef.current[row.analyst_id]?.shiftTemplateId)); if (selected) void saveSchedule(row, selected); }}>Tentar novamente</button>}</div></td></tr>;
+  })}</tbody></table></div> : <div className="empty"><strong>Nenhum analista ativo para esta data</strong>Cadastre pessoas para começar a registrar ponto.</div>}<div className="notice info" style={{ marginTop: 14 }}>Ao escolher a escala, entrada, almoço e saída previstos são salvos automaticamente e o saldo já entra no banco de horas. Alterou algum horário? Salva sozinho e o banco é recalculado pela diferença — apagar uma marcação também compensa o efeito anterior. Em datas futuras a escala fica só atribuída: o ponto é lançado quando o dia chegar, ao abrir esta tela.</div></section></>;
 }
 
 function Bank({ notify, refresh }) {
@@ -383,17 +406,23 @@ function Shifts({ notify }) {
   return <><PageHeading eyebrow="Horários previstos" title="Escalas" subtitle="Entrada, almoço e saída de cada escala. O almoço é de 1h em cascata: o segundo entra quando o primeiro volta, e o terceiro segue a mesma lógica." />{error && <div className="notice">{error}</div>}<div className="content-grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))' }}>{shifts.map((shift) => { const lunch = lunchOf(shift); const planned = plannedLunch(shift); return <section className="surface section-card" key={shift.id}><div className="section-title"><div><h2>{shift.name}</h2><p>{shift.startTime} – {shift.endTime}</p></div><Clock3 size={16} color="var(--accent)" /></div><div className="stack"><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12 }}><span>Almoço</span><strong>{planned ? `${planned.startTime}–${planned.endTime}` : '—'}{lunch ? ` · ${lunch.plannedMinutes} min` : ''}</strong></div></div><Button style={{ marginTop: 18 }} onClick={() => openEdit(shift)}>Editar escala</Button></section>; })}</div>{editing && <Modal title={`Editar ${editing.name}`} description="Vale para os próximos registros; dias já registrados mantêm os horários da época." onClose={() => setEditing(null)} onSubmit={save} busy={busy}><div className="stack"><div className="field"><label>Nome</label><input className="input" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></div><div className="toolbar"><div className="field"><label>Entrada</label><input type="time" className="input" value={editing.startTime} onChange={(e) => setEditing({ ...editing, startTime: e.target.value })} /></div><div className="field"><label>Saída</label><input type="time" className="input" value={editing.endTime} onChange={(e) => setEditing({ ...editing, endTime: e.target.value })} /></div></div><div className="toolbar"><div className="field"><label>Almoço · saída</label><input type="time" className="input" value={editing.lunchStart} onChange={(e) => setEditing({ ...editing, lunchStart: e.target.value })} /></div><div className="field"><label>Almoço · retorno</label><input type="time" className="input" value={editing.lunchEnd} onChange={(e) => setEditing({ ...editing, lunchEnd: e.target.value })} /></div></div></div></Modal>}</>;
 }
 
-function SettingsPage({ notify, refresh, setRefresh }) {
-  const [rules, setRules] = useState(null); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  useEffect(() => { api('/settings').then((data) => setRules(data.calculation_rules)).catch((e) => setError(e.message)); }, [refresh]);
+function Personalization({ mode, setMode, theme, setTheme, accentColor, setAccentColor, animations, setAnimations, snow, setSnow, decorationIntensity, setDecorationIntensity, notify }) {
+  const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
-    // Só o valor do dia é editável aqui; as demais regras de cálculo são
-    // mantidas como estão no servidor.
-    try { const result = await api('/settings/calculation_rules', { method: 'PUT', csrf: window.__tcCsrf, body: { ...rules, dayMinutes: Number(rules.dayMinutes) } }); setRules(result); notify('Configurações salvas.'); setRefresh((v) => v + 1); }
-    catch (e) { notify(e.message); } finally { setBusy(false); }
+    const settings = { colorMode: mode, theme, animations, decorationIntensity: Number(decorationIntensity), snow, accentColor };
+    try { await api('/settings/appearance', { method: 'PUT', csrf: window.__tcCsrf, body: settings }); notify('Personalização salva e aplicada.'); }
+    catch (e) { notify(e.message); }
+    finally { setBusy(false); }
   }
-  return <><PageHeading eyebrow="Regras essenciais" title="Configurações" subtitle="O ponto usa as escalas (entrada, almoço e saída previstos). Aqui fica só o valor de um dia para folga e desconto no banco." /><section className="surface section-card" style={{ maxWidth: 560 }}><div className="section-title"><div><h2>Banco de horas</h2><p>Valor de 1 dia = jornada das escalas (8h24).</p></div><Settings size={17} color="var(--accent)" /></div>{error && <div className="notice">{error}</div>}{rules && <div className="stack"><div className="field"><label>Valor de um dia (minutos; 8h24 = 504)</label><input type="number" className="input" min="1" max="1440" value={rules.dayMinutes} onChange={(e) => setRules({ ...rules, dayMinutes: e.target.value })} /></div><Button tone="primary" onClick={save} disabled={busy}><Check size={14} /> {busy ? 'Salvando…' : 'Salvar'}</Button></div>}<div className="notice info" style={{ marginTop: 18 }}>Escalas atuais: Primeiro Horário 08:36–18:00 (almoço 11:00–12:00), Escala 2 10:06–19:30 (almoço 12:00–13:00) e Escala 3 10:36–20:00 (almoço 13:00–14:00) — edite em Escalas.</div></section></>;
+  return <><PageHeading eyebrow="Aparência" title="Personalização" subtitle="As alterações visuais são aplicadas imediatamente e salvas para os próximos acessos."><Button tone="primary" onClick={save} disabled={busy}><Check size={14} /> {busy ? 'Salvando…' : 'Salvar preferências'}</Button></PageHeading><div className="content-grid"><section className="surface section-card"><div className="section-title"><div><h2>Modo de exibição</h2><p>Preferência aplicada imediatamente neste navegador.</p></div><Palette size={17} color="var(--accent)" /></div><div className="toolbar"><Button tone={mode === 'light' ? 'primary' : ''} onClick={() => setMode('light')}><Sun size={14} /> Claro</Button><Button tone={mode === 'dark' ? 'primary' : ''} onClick={() => setMode('dark')}><Moon size={14} /> Escuro</Button></div><div className="divider" /><div className="field"><label htmlFor="appearance-theme">Tema comemorativo</label><select id="appearance-theme" className="select" value={theme} onChange={(e) => setTheme(e.target.value)}>{Object.entries(themeLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></div><div className="field" style={{ marginTop: 13 }}><label htmlFor="appearance-accent">Cor de destaque</label><input id="appearance-accent" className="input" type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} style={{ width: 90, padding: 4 }} /></div></section><section className="surface section-card"><div className="section-title"><div><h2>Movimento e decoração</h2><p>As opções não substituem contraste e legibilidade.</p></div></div><div className="stack"><label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={animations} onChange={(e) => setAnimations(e.target.checked)} /> Ativar animações suaves</label><label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 12 }}><input type="checkbox" checked={snow} onChange={(e) => setSnow(e.target.checked)} /> Ativar efeito de neve (apenas tema Natal)</label><div className="field"><label htmlFor="decoration-intensity">Intensidade das decorações · {decorationIntensity}%</label><input id="decoration-intensity" type="range" min="0" max="100" value={decorationIntensity} onChange={(e) => setDecorationIntensity(Number(e.target.value))} /></div></div><div className="notice info" style={{ marginTop: 20 }}>A neve aparece quando o tema Natal está selecionado. As preferências são salvas no servidor e carregadas nos próximos acessos.</div></section></div></>;
+}
+
+function SettingsPage({ notify, refresh, setRefresh }) {
+  const [rules, setRules] = useState(null); const [backupRuns, setBackupRuns] = useState([]); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
+  useEffect(() => { Promise.all([api('/settings'), api('/backup-runs')]).then(([data, backups]) => { setRules(data.calculation_rules); setBackupRuns(backups.items); }).catch((e) => setError(e.message)); }, [refresh]);
+  async function save() { setBusy(true); try { const distribution = typeof rules.weeklyDistribution === 'string' ? JSON.parse(rules.weeklyDistribution || '{}') : rules.weeklyDistribution; const result = await api('/settings/calculation_rules', { method: 'PUT', csrf: window.__tcCsrf, body: { ...rules, weeklyTargetMinutes: Number(rules.weeklyTargetMinutes), dayMinutes: Number(rules.dayMinutes), weeklyDistribution: distribution } }); setRules(result); notify('Parâmetros de cálculo salvos.'); setRefresh((v) => v + 1); } catch (e) { notify(e.message === 'Unexpected end of JSON input' ? 'A distribuição semanal deve ser JSON válido.' : e.message); } finally { setBusy(false); } }
+  return <><PageHeading eyebrow="Regras e operação" title="Configurações" subtitle="Parâmetros de cálculo não compensam divergências de forma artificial. Ajuste e revise os exemplos antes da operação real." /><div className="content-grid"><section className="surface section-card"><div className="section-title"><div><h2>Banco de horas e jornada</h2><p>Valores internos em minutos inteiros.</p></div><Settings size={17} color="var(--accent)" /></div>{error && <div className="notice">{error}</div>}{rules && <div className="stack"><div className="field"><label>Meta semanal (minutos; 42h = 2520)</label><input type="number" className="input" value={rules.weeklyTargetMinutes} onChange={(e) => setRules({ ...rules, weeklyTargetMinutes: e.target.value })} /></div><div className="field"><label>Valor de um dia (minutos; 8h24 = 504)</label><input type="number" className="input" value={rules.dayMinutes} onChange={(e) => setRules({ ...rules, dayMinutes: e.target.value })} /></div><div className="field"><label>Distribuição semanal em JSON (dia: minutos)</label><textarea className="textarea" value={typeof rules.weeklyDistribution === 'string' ? rules.weeklyDistribution : JSON.stringify(rules.weeklyDistribution, null, 2)} onChange={(e) => setRules({ ...rules, weeklyDistribution: e.target.value })} /></div><div className="divider" /><label style={{ fontSize: 12 }}><input type="checkbox" checked={rules.creditUnusedBreaks} onChange={(e) => setRules({ ...rules, creditUnusedBreaks: e.target.checked })} /> Creditar intervalos não utilizados/reduzidos</label><label style={{ fontSize: 12 }}><input type="checkbox" checked={rules.debitLongBreaks} onChange={(e) => setRules({ ...rules, debitLongBreaks: e.target.checked })} /> Debitar intervalos acima do previsto</label><label style={{ fontSize: 12 }}><input type="checkbox" checked={rules.debitLateArrival} onChange={(e) => setRules({ ...rules, debitLateArrival: e.target.checked })} /> Debitar atraso na entrada</label><label style={{ fontSize: 12 }}><input type="checkbox" checked={rules.creditEarlyStart} onChange={(e) => setRules({ ...rules, creditEarlyStart: e.target.checked })} /> Creditar entrada antecipada</label><label style={{ fontSize: 12 }}><input type="checkbox" checked={rules.creditAfterScheduledEnd} onChange={(e) => setRules({ ...rules, creditAfterScheduledEnd: e.target.checked })} /> Creditar trabalho após a saída prevista</label><label style={{ fontSize: 12 }}><input type="checkbox" checked={rules.debitEarlyDeparture} onChange={(e) => setRules({ ...rules, debitEarlyDeparture: e.target.checked })} /> Debitar saída antecipada</label><Button tone="primary" onClick={save} disabled={busy}><Check size={14} /> {busy ? 'Salvando…' : 'Salvar regras'}</Button></div>}<div className="notice info" style={{ marginTop: 18 }}>Escalas atuais: Primeiro Horário, Escala 2 e Escala 3 equivalem a 504 min líquidos (8h24, almoço de 1h em cascata). Meta semanal: 2520 min (42h); dia bancário: 504 min.</div></section><section className="surface section-card"><div className="section-title"><div><h2>Backups</h2><p>Estado real do serviço de cópias externas.</p></div><RefreshCw size={17} color="var(--accent)" /></div><div className="notice info">Nenhum backup foi confirmado nesta sessão. O Cron do Render e o bucket privado precisam ser configurados e testados; disco local efêmero não é backup.</div>{backupRuns.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Início</th><th>Estado</th><th>Tamanho</th><th>Resultado</th></tr></thead><tbody>{backupRuns.map((run) => <tr key={run.id}><td>{new Date(run.started_at).toLocaleString('pt-BR')}</td><td><Badge tone={run.status === 'succeeded' ? 'ok' : run.status === 'failed' ? 'error' : ''}>{run.status}</Badge></td><td>{run.size_bytes ? `${(Number(run.size_bytes) / 1048576).toFixed(2)} MB` : '—'}</td><td style={{ whiteSpace: 'normal' }}>{run.message || run.object_key || '—'}</td></tr>)}</tbody></table></div> : <div className="empty"><strong>Sem execuções consultáveis</strong>A listagem de execuções do Cron estará disponível após conectar o armazenamento privado.</div>}<p className="text-muted" style={{ fontSize: 11 }}>Retenção planejada: 30 dias, condicionada ao ciclo de vida do bucket. Consulte a documentação de restauração antes de usar cópias.</p></section></div></>;
 }
 
 export default App;
