@@ -3,6 +3,7 @@ export function createAttendanceAutosaver({ save, onState = () => {}, delayMs = 
   const queued = new Map();
   const timers = new Map();
   const running = new Set();
+  const runningPromises = new Map();
 
   function clearTimer(key) {
     const timer = timers.get(key);
@@ -10,8 +11,14 @@ export function createAttendanceAutosaver({ save, onState = () => {}, delayMs = 
     timers.delete(key);
   }
 
-  async function persist(key) {
-    if (running.has(key)) return;
+  function persist(key) {
+    if (running.has(key)) return runningPromises.get(key);
+    const promise = persistNow(key);
+    runningPromises.set(key, promise);
+    return promise;
+  }
+
+  async function persistNow(key) {
     const operation = queued.get(key);
     if (!operation) return;
     queued.delete(key);
@@ -29,6 +36,7 @@ export function createAttendanceAutosaver({ save, onState = () => {}, delayMs = 
       }
     } finally {
       running.delete(key);
+      runningPromises.delete(key);
       if (queued.has(key)) queueMicrotask(() => void persist(key));
     }
   }
@@ -60,5 +68,18 @@ export function createAttendanceAutosaver({ save, onState = () => {}, delayMs = 
     flush(key);
   }
 
-  return { schedule, flush, flushAll, retry };
+  // Cancela o salvamento pendente da chave (ex.: trocar o dia para folga) e
+  // espera um salvamento já em andamento terminar, para a folga ser gravada
+  // depois dele e não ser desfeita por um ponto que chegou atrasado.
+  async function cancel(key) {
+    clearTimer(key);
+    queued.delete(key);
+    while (runningPromises.has(key)) {
+      await runningPromises.get(key).catch(() => {});
+      clearTimer(key);
+      queued.delete(key);
+    }
+  }
+
+  return { schedule, flush, flushAll, retry, cancel };
 }

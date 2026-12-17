@@ -48,6 +48,9 @@ export function attendanceBreakDrafts(plans = [], savedMarks = [], cachedDrafts 
 }
 
 export function attendanceDraftFromRecord(row, templates = [], cached = {}) {
+  // Dia de folga não tem rascunho de horários: mesmo que exista rascunho
+  // digitado em cache, ele não pode ressuscitar um ponto naquele dia.
+  if (row.is_day_off) return { shiftTemplateId: '', entryTime: '', exitTime: '', breaks: {}, dayOff: true };
   const templateId = cached.shiftTemplateId || row.shift_template_id || row.shift_snapshot?.id || '';
   // Ponto já gravado usa a cópia histórica da escala daquele dia (inclusive
   // intervalos antigos); dia novo usa o modelo atual da escala.

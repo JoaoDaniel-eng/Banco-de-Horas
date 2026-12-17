@@ -93,7 +93,7 @@ test('retirar minutos / descontar dia sai também do card de extras do mês', as
   const client = {
     async query(sql, params = []) {
       const s = sql.replace(/\s+/g, ' ').trim();
-      if (s.startsWith('SELECT id,shift_snapshot')) return { rows: stored };
+      if (s.startsWith('SELECT at.id,at.shift_snapshot')) return { rows: stored };
       if (s.startsWith('UPDATE attendance SET settled_overtime_minutes')) {
         const row = stored.find((item) => item.id === params[0]);
         row.settled_overtime_minutes = params[1];

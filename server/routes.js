@@ -8,6 +8,7 @@ import { claimRequestKey } from './services/request-deduplication.js';
 import { consumeUnsettledOvertime, currentMonthSaoPaulo, settledForAttendanceRow, summarizeMonthAttendance } from './services/dashboard-summary.js';
 import { appVersion } from './services/version.js';
 import { appearanceSchema, normalizeAppearance } from './services/appearance.js';
+import { markDayOff } from './services/day-off.js';
 
 export const api = Router();
 const uuid = z.string().uuid();
@@ -89,6 +90,14 @@ api.put('/schedule', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await lockAnalyst(client, body.data.analystId);
+    if (body.data.isDayOff) {
+      // Folga pelo controle de ponto: só marcação, sem mexer no saldo além
+      // de compensar um ponto que já estivesse lançado naquele dia.
+      const saved = await markDayOff(client, { analystId: body.data.analystId, date: body.data.date });
+      await client.query('COMMIT');
+      return res.json(saved);
+    }
     let snapshot = null;
     if (!body.data.isDayOff) {
       const selected = await client.query('SELECT id,slug,name,start_time,end_time,breaks FROM shift_templates WHERE id=$1 AND active=true', [body.data.shiftTemplateId]);
@@ -107,7 +116,9 @@ api.put('/schedule', async (req, res) => {
 api.get('/attendance', async (req, res) => {
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.date);
   if (!date.success || !checkDate(date.data)) return res.status(400).json({ error: 'validation_error', message: 'Informe uma data válida.' });
-  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,COALESCE(s.shift_template_id,(at.shift_snapshot->>'id')::int) AS shift_template_id,COALESCE(s.shift_snapshot,at.shift_snapshot) AS shift_snapshot,s.is_day_off,at.id AS attendance_id,at.entry_time,at.exit_time,at.breaks,at.status,at.minutes_worked,at.daily_balance_minutes
+  // Dia de folga não mostra escala nem marcação (mesmo que exista ponto
+  // antigo legado naquele dia): aparece só como folga, sem saldo do dia.
+  const { rows } = await pool.query(`SELECT a.id AS analyst_id,a.name,CASE WHEN s.is_day_off THEN NULL ELSE COALESCE(s.shift_template_id,(at.shift_snapshot->>'id')::int) END AS shift_template_id,CASE WHEN s.is_day_off THEN NULL ELSE COALESCE(s.shift_snapshot,at.shift_snapshot) END AS shift_snapshot,s.is_day_off,CASE WHEN s.is_day_off THEN NULL ELSE at.id END AS attendance_id,CASE WHEN s.is_day_off THEN NULL ELSE at.entry_time END AS entry_time,CASE WHEN s.is_day_off THEN NULL ELSE at.exit_time END AS exit_time,CASE WHEN s.is_day_off THEN '[]'::jsonb ELSE at.breaks END AS breaks,CASE WHEN s.is_day_off THEN NULL ELSE at.status END AS status,CASE WHEN s.is_day_off THEN NULL ELSE at.minutes_worked END AS minutes_worked,CASE WHEN s.is_day_off THEN NULL ELSE at.daily_balance_minutes END AS daily_balance_minutes
     FROM analysts a LEFT JOIN work_schedules s ON s.analyst_id=a.id AND s.work_date=$1::date LEFT JOIN attendance at ON at.analyst_id=a.id AND at.work_date=$1::date
     WHERE a.archived_at IS NULL ORDER BY a.created_at`, [date.data]);
   res.json(rows);
@@ -305,7 +316,7 @@ api.get('/dashboard/summary', async (req, res) => {
   const analyst = req.query.analystId === undefined ? { success: true, data: null } : uuid.safeParse(req.query.analystId);
   if (!month.success || !analyst.success) return res.status(400).json({ error: 'validation_error', message: 'Informe mês no formato AAAA-MM.' });
   const [attendance, settings] = await Promise.all([
-    pool.query(`SELECT analyst_id,shift_snapshot,entry_time,exit_time,breaks,settled_overtime_minutes,settled_late_minutes FROM attendance WHERE status='complete' AND work_date >= ($1 || '-01')::date AND work_date < (($1 || '-01')::date + interval '1 month') AND ($2::uuid IS NULL OR analyst_id=$2::uuid)`, [month.data, analyst.data]),
+    pool.query(`SELECT at.analyst_id,at.shift_snapshot,at.entry_time,at.exit_time,at.breaks,at.settled_overtime_minutes,at.settled_late_minutes FROM attendance at LEFT JOIN work_schedules s ON s.analyst_id=at.analyst_id AND s.work_date=at.work_date WHERE at.status='complete' AND COALESCE(s.is_day_off,false)=false AND at.work_date >= ($1 || '-01')::date AND at.work_date < (($1 || '-01')::date + interval '1 month') AND ($2::uuid IS NULL OR at.analyst_id=$2::uuid)`, [month.data, analyst.data]),
     pool.query("SELECT value FROM app_settings WHERE key='calculation_rules'"),
   ]);
   const summary = summarizeMonthAttendance(attendance.rows, settings.rows[0]?.value || {});

@@ -90,8 +90,10 @@ export function allocateOvertimeConsumption(rows, minutes) {
 export async function consumeUnsettledOvertime(client, analystId, minutes, rules = {}) {
   if (!Number.isSafeInteger(minutes) || minutes <= 0) return { consumedMinutes: 0, allocations: [] };
   const { rows } = await client.query(
-    `SELECT id,shift_snapshot,entry_time,exit_time,breaks,settled_overtime_minutes
-     FROM attendance WHERE analyst_id=$1 AND status='complete' ORDER BY work_date ASC, updated_at ASC`,
+    `SELECT at.id,at.shift_snapshot,at.entry_time,at.exit_time,at.breaks,at.settled_overtime_minutes
+     FROM attendance at LEFT JOIN work_schedules s ON s.analyst_id=at.analyst_id AND s.work_date=at.work_date
+     WHERE at.analyst_id=$1 AND at.status='complete' AND COALESCE(s.is_day_off,false)=false
+     ORDER BY at.work_date ASC, at.updated_at ASC`,
     [analystId],
   );
   const prepared = rows.map((row) => ({
